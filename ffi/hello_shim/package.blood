@@ -1,0 +1,12 @@
+Package {
+    name: "gw_hello_shim"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["gw_hello_add", "gw_hello_abi_version"]
+        windows: Link {
+            c_sources: ["hello_shim.c"]
+            include_dirs: ["."]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"]
+        }
+    }
+}

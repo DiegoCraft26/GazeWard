@@ -1,0 +1,35 @@
+# Large ML weights and vendor SDKs
+models/*.onnx
+models/*.pt
+models/*.safetensors
+ffi/*/vendor/
+ffi/build/
+
+# Repo-local runtime data, secrets, and flagged captures
+data/
+review_queue/
+.env
+.env.*
+
+# Blood, Bun, and C build outputs
+.blood/
+desktop/target/
+extension/node_modules/
+extension/dist/
+*.obj
+*.o
+*.exe
+*.dll
+*.lib
+*.a
+*.pdb
+
+# Python / ML cache
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+ml/.venv/
+
+# Temporary setup/scratch files
+.tmp-setup/
+*.tmp

@@ -1,0 +1,12 @@
+Package {
+    name: "gazeward_desktop"
+    version: "0.1.0"
+    entry: "gazeward_desktop.main"
+    deps: [
+        Dep {
+            name: "gw_hello_shim"
+            source: .Path { path: "../ffi/hello_shim" }
+            allow_ffi: true
+        }
+    ]
+}

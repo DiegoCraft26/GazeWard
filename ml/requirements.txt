@@ -1,0 +1,19 @@
+# GazeWard ML pipeline dependencies (Google Colab / Wave 1 & Wave 2)
+# Heavy training libs run on Colab GPUs; local parity checks can install a subset.
+
+# Core inference & parity verification
+onnx>=1.16.0
+onnxruntime>=1.20.0
+numpy>=1.26.0
+pytest>=8.0.0
+ruff>=0.8.0
+
+# Training & distillation (Colab)
+# Install on Colab with CUDA-matching PyTorch:
+# torch>=2.4.0
+# torchvision>=0.19.0
+# rfdetr
+# timm>=1.0.0
+# opencv-python-headless
+# pillow
+# pyarrow

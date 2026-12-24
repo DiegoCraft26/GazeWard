@@ -1,0 +1,11 @@
+{
+  "name": "gazeward-extension",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "bunx tsc --noEmit",
+    "test": "bun test",
+    "build": "echo 'Build script will be configured in Unit 5'"
+  }
+}
