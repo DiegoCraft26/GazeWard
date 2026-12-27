@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "model_name": "warddet-tracker-dinov3-convnext-t",
+  "version": "1.0.0",
+  "file": "warddet_tracker_dinov3_v1.onnx",
+  "sha256": "2f98f2de4ef78f6c882dbc00d04279527353e6f5c2a3d1bde3edbc3261db6b6e",
+  "opset": 17,
+  "precision": "fp32",
+  "input": {
+    "name": "image",
+    "layout": "NCHW",
+    "channel_order": "RGB",
+    "height": 256,
+    "width": 256
+  },
+  "normalization": {
+    "scale": 0.00392156862745098,
+    "mean": [
+      0.485,
+      0.456,
+      0.406
+    ],
+    "std": [
+      0.229,
+      0.224,
+      0.225
+    ]
+  },
+  "classes": [
+    {
+      "id": 0,
+      "name": "person_embedding_l2",
+      "policy_tier": "ignore"
+    }
+  ],
+  "parity": {
+    "reference_backend": "pytorch-cpu",
+    "max_abs_diff": 1.564621925354004e-07,
+    "directml_iou": null,
+    "passed": true
+  }
+}

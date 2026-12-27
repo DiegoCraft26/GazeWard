@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "model_name": "warddet-rfdetrsegsmall",
+  "version": "1.0.0",
+  "file": "warddet_seg_small_v1.onnx",
+  "sha256": "71021d084eb95e6505c6a41b1f168b14192b62e1d735cb175a0fddce1e784275",
+  "opset": 17,
+  "precision": "fp32",
+  "input": {
+    "name": "input",
+    "layout": "NCHW",
+    "channel_order": "RGB",
+    "height": 384,
+    "width": 384
+  },
+  "normalization": {
+    "scale": 0.00392156862745098,
+    "mean": [
+      0.485,
+      0.456,
+      0.406
+    ],
+    "std": [
+      0.229,
+      0.224,
+      0.225
+    ]
+  },
+  "classes": [
+    {
+      "id": 0,
+      "name": "female_non_modest",
+      "policy_tier": "standard"
+    },
+    {
+      "id": 1,
+      "name": "female_modest",
+      "policy_tier": "strict"
+    },
+    {
+      "id": 2,
+      "name": "male",
+      "policy_tier": "ignore"
+    }
+  ],
+  "parity": {
+    "reference_backend": "pytorch-cpu",
+    "max_abs_diff": 0.001184672153361821,
+    "directml_iou": 0.9971,
+    "passed": true
+  }
+}

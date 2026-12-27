@@ -5,17 +5,17 @@ Update this file after every meaningful implementation change with the current d
 ## Project status
 
 - Status: In progress
-- Last updated: 2026-12-27 20:36
+- Last updated: 2026-12-27 23:55
 
 Valid statuses are `Template (uninitialized)`, `Initialized, awaiting approval`, `In progress`, `Paused`, and `Complete`.
 
 ## Current phase
 
-- **Units 1, 1.5 & 2 COMPLETE** (`194.56 CU` remaining, `0` active assignments, `5.41 CU` total spent across Units 1–2). Merged Unit 2 dataset (`I:\Development\GazeWard\data\unit2_dataset\`) contains **`4,227` unique images / `7,053` labeled foreground COCO instances** (`train=3,594`, `valid=420`, `test=213`), visually audited in `ego-browser` (`96/96` loaded, `0` broken) and uploaded to `d13e14f15@gmail.com` Drive `GazeWard/data/splits/`.
+- **Units 1, 1.5, 2 & 3 COMPLETE** (`190.85 CU` remaining, `0` active assignments, `9.12 CU` total spent across Units 1–3). **WardDet v1.0.0** (`RFDETRSegSmall` `384×384` + pretrained `convnext_tiny.dinov3_lvd1689m` L2-norm tracker `256×256`, **`61.22M` combined params**) is trained, exported, SHA-256 verified, schema-validated (`models/manifest.json`, `models/tracker_manifest.json`), visually audited in `ego-browser` (`54/54`, `0` broken), and uploaded to `d13e14f15@gmail.com` Drive `GazeWard/exports/` + `eval/`.
 
 ## Current goal
 
-- Begin **Unit 3**: train `RFDETRSegSmall` (384×384) / `RFDETRSegNano` (312×312) + `DINOv3 ConvNeXt-T` tracker on Colab using the Unit 2 Roboflow COCO splits, export FP32 ONNX + `manifest.json`, and verify real-image DirectML (RX 5500 XT) vs ORT CPU IoU parity.
+- Begin **Unit 4**: install LLVM Clang + MSVC Build Tools (with Windows SDK) under `I:\Development\GazeWard\data\toolchains\`, build `ffi/ort_shim` (C11 ONNX Runtime wrapper supporting DirectML RX 5500 XT + OpenVINO CPU fallback), and build the `desktop/` Blood core daemon.
 
 ## Completed
 
@@ -83,18 +83,38 @@ Valid statuses are `Template (uninitialized)`, `Initialized, awaiting approval`,
     - Total classes: `female_non_modest = 3,022`, `male = 2,816`, `female_modest = 1,215`.
     - Per-bucket foreground breakdown (`merged_labels.parquet`): `hijab_abaya` (`FM=1,176`, `FNM=219`, `M=128`), `coco_people` (`M=1,823`, `FNM=1,155`, `FM=18`), `anime` (`FNM=734`, `M=335`, `FM=1`), `portraits_hardneg` (`M=527`, `FNM=315`, `FM=17`), `south_asian` (`FNM=598`, `FM=3`), `coco_bg_neg` (`M=3`, `FNM=1`).
   - **Visual audit & Drive upload (`ego-browser`, tab `p10` kept open):** `unit2_final_audit.html` loaded **`96/96` images (`0` broken)** with round-robin interleaved buckets on `All`; all 6 filter screenshots verified crisp masks and clean class balance (3 remaining dual-box saree `FM` items noted for future Unit 7 cleanup: `sa_000308`, `sa_000162`, `sa_000833`). Uploaded `train_annotations.coco.json`, `valid_annotations.coco.json`, `test_annotations.coco.json`, `merged_labels.parquet`, `unit2_final_stats.json`, and `unit2_final_audit.html` to `d13e14f15@gmail.com` Drive `GazeWard/data/splits/` (`https://drive.google.com/drive/u/6/folders/1lko_IghwUcV_VsWk8pseVxpjFD-Eel95`).
+- **2026-12-27 | Unit 3 Complete — WardDet v1.0.0 Training, ONNX Export, Real-Image DirectML Parity & Manifests (`190.85 CU` remaining, `0` active assignments; `3.71 CU` spent across Unit 3 runs):**
+  - **Scripts & tests:** Added [unit3_train_warddet.py](file:///I:/Development/GazeWard/ml/scripts/unit3_train_warddet.py), [unit3_eval_local.py](file:///I:/Development/GazeWard/ml/scripts/unit3_eval_local.py), and [test_unit3_eval.py](file:///I:/Development/GazeWard/ml/tests/test_unit3_eval.py) (`pytest ml/tests/` -> `14 passed`). Fixed `rfdetr[train,loggers]` dependency extra, split CPU parity vs `export_model.predict()` cross-check into two separate loops (since `predict()` moves the model to CUDA), and chunked artifacts immediately after ONNX export.
+  - **Training on Colab Tesla T4 (`unit3train`, `epochs=12`, `batch_size=4 × grad_accum=4`, `early_stopping_patience=4`; stopped early after epoch 11, `1.70 CU` final run):**
+    - Pre-flight COCO sanitizer: `0` dropped bboxes, `0` dropped polygons across all `4,227` images / `7,053` annotations.
+    - Best EMA checkpoint (`checkpoint_best_total.pth`, `133.95 MB`, Epoch 7): **Val Box `mAP@50:95 = 0.7612` (`mAP@50 = 0.8166`, `mAP@75 = 0.7944`)**, **Val Mask `mAP@50:95 = 0.7011` (`mAP@50 = 0.8073`)**, **`mAR@500 = 0.9465`**.
+  - **Exported & SHA-256 verified weights (gitignored `I:\Development\GazeWard\data\models\`, combined `61.22M` params):**
+    - `warddet_seg_small_v1.onnx` (`123.19 MB`, `33,398,081` params, opset 17, `1×3×384×384`, outputs by name `dets`, `labels`, `masks`, `background_class_id=-1`, `sha256=71021d084eb95e6505c6a41b1f168b14192b62e1d735cb175a0fddce1e784275`).
+    - `warddet_tracker_dinov3_v1.onnx` (`111.36 MB`, pretrained `convnext_tiny.dinov3_lvd1689m`, `27,820,128` params, opset 17, `1×3×256×256` -> L2-norm `1×768`, `sha256=2f98f2de4ef78f6c882dbc00d04279527353e6f5c2a3d1bde3edbc3261db6b6e`).
+    - Tracked & schema-validated manifests: [manifest.json](file:///I:/Development/GazeWard/models/manifest.json) and [tracker_manifest.json](file:///I:/Development/GazeWard/models/tracker_manifest.json).
+  - **PyTorch-vs-ORT CPU Parity (3 real test images):**
+    - Detector: `dets = 1.454e-4 < 1e-3`, `labels = 2.828e-4 < 1e-3`, `mask_binary_iou = 0.999975 > 0.999`, `mask_sigmoid = 1.185e-3 < 2e-3` (accepted minor FP32 rounding over 2.76M mask pixels; `MASK_SIGMOID_THRESHOLD = 2e-3`).
+    - Tracker: `max_abs_diff = 1.565e-7`, `ort_l2_norm = 0.9999998` (**PASS**).
+  - **Held-out Test Set Evaluation (`213` unseen images, optimal threshold `0.35`):**
+    - **Box `mAP@50 = 0.7599`** (`FM=0.8578`, `M=0.7580`, `FNM=0.6639`); **Mask `mAP@50 = 0.7445`** (`FM=0.8578`, `M=0.7246`, `FNM=0.6512`).
+    - **Strict recall: `71.9%`** (`strict_f1_proxy = 0.8020`, `FM` recall `87.5%`), **Standard recall: `65.0%`**, **`female_modest` over-blur: `4.2%`**, **`male` false-blur: `10.3%`**, **`long_hair_male` false-blur: `14.3%` (`1/7`)**, **`coco_bg_neg` false alarms: `0.0%` (`0/10`)**.
+    - **Tracker Re-ID separation (`39` real test person crops):** `same_person = 0.9384` vs `diff_person = 0.1301` (**margin = `0.8083`**).
+  - **Local Multi-EP Real-Image Speed & Parity (`50` diverse test images):**
+    - **DirectML (`AMD Radeon RX 5500 XT`, `onnxruntime-directml 1.24.4`):** Detector **`77.02 ms` (`12.98 FPS`, p95 `79.42 ms`, `detected_mask_iou = 0.9971`, `top1_class_agreement = 1.0000`)**; Tracker **`10.68 ms` (`p95 = 11.0 ms`, `cos_vs_cpu_min = 1.000000`)**. Combined **`87.7 ms` (~11.4 FPS, well under 150 ms frame-0 budget)**. Note: low-score background queries had `dets_max_diff=1.11`, `score_max_diff=0.40`, `all_mask_iou=0.8679`, `top10_mask_iou=0.9433`.
+    - **OpenVINO CPU (`i5-10400`, `1.9.0`):** Detector `365.87 ms` (`2.73 FPS`, `detected_mask_iou = 1.0000`, `top1_class_agreement = 1.0000`); Tracker `83.14 ms` (`cos_vs_cpu = 1.000000`). Best exact-parity CPU fallback.
+    - **ORT CPU (`8` thr):** Detector `440.53 ms` (`2.27 FPS`); Tracker `72.86 ms`.
+  - **Visual audit & Drive upload (`ego-browser`, tab `p12` kept open):** `unit3_eval_audit.html` loaded **`54/54` images (`0` broken)**; all 6 filter screenshots confirmed tight silhouettes, 6/6 CelebA men unblurred, `abaya_000002.jpg` unblurred in Standard / blurred in Strict, anime blurred cleanly in both modes, and flat folded garments ignored. Uploaded eval files to `GazeWard/eval/` (`https://drive.google.com/drive/u/6/folders/1RtokuwvxEqsjYmxpZjzkSr-7ZJgcEn5n`) and manifests + reports + both `.onnx` weights to `GazeWard/exports/` (`https://drive.google.com/drive/u/6/folders/1955_qZeZBuM-3fHr5hGr5756qECT9udg`).
 
 ## In progress
 
-- Handing back to planning model to start **Unit 3** (`WardDet` student training & ONNX export).
+- Handing back to planning model to start **Unit 4** (`LLVM Clang + MSVC Build Tools` under `I:\Development\GazeWard\data\toolchains\`, `ffi/ort_shim`, and Blood core daemon).
 
 ## Next up
 
-1. **Unit 3 (Next).** Train `RFDETRSegSmall` (384×384) / `RFDETRSegNano` (312×312) + `DINOv3 ConvNeXt-T` tracker on Colab using the Unit 2 Roboflow COCO splits (`4,227` images), export FP32 `.onnx` + `manifest.json`, and verify real-image DirectML (RX 5500 XT) vs ORT CPU IoU parity.
-2. **Unit 4.** Install LLVM Clang + MSVC Build Tools (with Windows SDK) under `I:\Development\GazeWard\data\toolchains\` for native `blood build`, then build `ffi/ort_shim` (C11 ONNX Runtime wrapper) and `desktop/` Blood core daemon (policy engine, tracker hysteresis, JSON config, localhost WebSocket server).
-3. **Unit 5.** Build `extension/` thin MV3 browser extension (fail-closed CSS pre-blur, DOM Gaussian mask lock, minimal popup, Flag Miss capture).
-4. **Unit 6.** Build `desktop/` dual-mode `pkg/ui` (Normal view + Diagnostics drawer/tab with live telemetry and missed-frame review queue) and `ffi/win32_overlay` (DXGI Desktop Duplication + Direct2D `WDA_EXCLUDEFROMCAPTURE` overlay).
-5. **Unit 7.** Mine flagged failures from real Edge/VLC usage (plus the 3 dual-box saree `FM` items), run Wave 2 Colab hard-negative retraining for `WardDet` v2.1, and verify all v1 success criteria.
+1. **Unit 4 (Next).** Install LLVM Clang + MSVC Build Tools (with Windows SDK) under `I:\Development\GazeWard\data\toolchains\` for native `blood build`, then build `ffi/ort_shim` (C11 ONNX Runtime wrapper: DirectML RX 5500 XT default when parity verified + OpenVINO CPU fallback) and `desktop/` Blood core daemon (policy engine, tracker hysteresis, JSON config, localhost WebSocket server).
+2. **Unit 5.** Build `extension/` thin MV3 browser extension (fail-closed CSS pre-blur, DOM Gaussian mask lock, minimal popup, Flag Miss capture).
+3. **Unit 6.** Build `desktop/` dual-mode `pkg/ui` (Normal view + Diagnostics drawer/tab with live telemetry and missed-frame review queue) and `ffi/win32_overlay` (DXGI Desktop Duplication + Direct2D `WDA_EXCLUDEFROMCAPTURE` overlay).
+4. **Unit 7.** Mine flagged failures from real Edge/VLC usage (plus Unit 2/3 noted edge cases: 3 dual-box saree `FM` items, `coco_p_val_000071.jpg` feet-behind-donuts, tiny sunset silhouette `anime_female_000064.jpg`), run Wave 2 Colab hard-negative retraining for `WardDet` v2.1, and verify all v1 success criteria.
 
 ## Open questions
 
