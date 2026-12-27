@@ -5,17 +5,17 @@ Update this file after every meaningful implementation change with the current d
 ## Project status
 
 - Status: In progress
-- Last updated: 2026-12-27 15:44
+- Last updated: 2026-12-27 18:08
 
 Valid statuses are `Template (uninitialized)`, `Initialized, awaiting approval`, `In progress`, `Paused`, and `Complete`.
 
 ## Current phase
 
-- **Units 1 & 1.5 COMPLETE** (`199.91 CU` remaining, `0` active assignments). Ready for **Unit 2** (`SAM 3.1` + `Qwen3.5-27B` pilot pseudo-labeling on Colab `d13e14f15@gmail.com`).
+- **Units 1, 1.5 & Unit 2 Pilot COMPLETE** (`197.51 CU` remaining, `0` active assignments). Pilot produced **`1,732` clean photos / `3,058` labeled COCO instances** with pixel-tight GDINO+SAM 2.1 Large masks and `1.000` vLLM JSON parse rate; visual audit in `ego-browser` identified a minor `source hint` bias on `female_modest` to fix before scaling to 15k–30k.
 
 ## Current goal
 
-- Collect `HF_TOKEN` (after user accepts gates for `facebook/sam3`, `facebook/sam3.1`, and `facebook/dinov3-convnext-tiny-pretrain-lvd1689m`), then run the Unit 2 `~2k–5k` diverse pilot pseudo-labeling batch on Colab G4/A100 and audit masks/tags in `ego-browser`.
+- Fix `source hint` bias in `build_rubric_prompt()` (and use `Qwen3.5-27B-FP8` / `Qwen3-VL-8B` when G4/A100/L4 return), then decide whether to scale Unit 2 to 15k–30k, kick off a Unit 3 student training baseline on the 1.7k pilot, or build Unit 4 (`ffi/ort_shim` + Blood core daemon, 0 CU).
 
 ## Completed
 
@@ -57,10 +57,25 @@ Valid statuses are `Template (uninitialized)`, `Initialized, awaiting approval`,
     - **Rejected options:** Uncalibrated dynamic QUInt8 dropped detector mask IoU to `0.61–0.73` (`top10 = 0.34–0.53`) and ran slower on OpenVINO/DirectML; OpenVINO GPU (`Intel UHD 630`) drifted (`0.68–0.82` IoU) and was slower than OpenVINO CPU (`247.5 ms` Nano, `5.4–12.8 s` INT8).
   - **Locked-in recommendation:** Train FP32 student (**`RFDETRSegSmall` 384×384** or **`RFDETRSegNano` 312×312** — evaluate accuracy/recall in Unit 3), target **DirectML 1.24.4 (RX 5500 XT)** once real-image IoU parity passes in Unit 3, and keep **OpenVINO CPU FP32** as exact-parity fallback. Only use calibrated QDQ INT8 if tested on real images in Unit 3.
   - Visually verified `unit15_benchmark_report.html` in `ego-browser` and uploaded `local_ep_benchmark.json` + `unit15_benchmark_report.html` to `d13e14f15@gmail.com` Drive `GazeWard/eval/`.
+- **2026-12-27 | Unit 2 Pilot Pseudo-Labeling Pipeline & Visual Audit (`197.51 CU` remaining, `0` active assignments; `2.46 CU` total spent across Units 1–2 pilot):**
+  - Added 3-stage resumable pipeline + tests: [unit2_build_pilot.py](file:///I:/Development/GazeWard/ml/scripts/unit2_build_pilot.py), [unit2_extract_masks.py](file:///I:/Development/GazeWard/ml/scripts/unit2_extract_masks.py), [unit2_label_qwen.py](file:///I:/Development/GazeWard/ml/scripts/unit2_label_qwen.py), [test_unit2_pipeline.py](file:///I:/Development/GazeWard/ml/tests/test_unit2_pipeline.py) (`pytest`: `7 passed`).
+  - Colab `G4`/`A100`/`L4` temporarily returned HTTP 503; ran cleanly on **T4** (`1.32 CU/hr`). HF manual gates on `facebook/sam3`, `facebook/sam3.1`, and `facebook/dinov3-convnext-tiny-pretrain-lvd1689m` still returned HTTP 403, so mask teacher auto-selected ungated **`IDEA-Research/grounding-dino-base` + `facebook/sam2.1-hiera-large`**.
+  - **Key pipeline discoveries fixed during pilot:**
+    - `NaiveDev/coco-2017-instance` uses `categories` (plural, 0-indexed `person=0`); added `os._exit(0)` to prevent HF streaming shutdown hang.
+    - **`herutriana44/hijab_dataset` dropped:** visual audit of the 12-image smoke test caught it contains 100% binary/near-binary masks (2–11 unique colors), not real photos. Filtered out all `267` rows + `1` flat anime image; replaced source with `mlnomad/imnet1k_abaya` (real photos) + `is_valid_photo()` guard.
+    - `Qwen/Qwen3.5-9B` (`transformers` 4-bit) ran at `0.05 img/s` on T4 (missing `flash-linear-attention`); switched T4 Stage 3 to **`Qwen/Qwen3-VL-4B-Instruct` via `vLLM`** (`--enforce-eager`, compact single-line JSON, `max_tokens=1024`), achieving **`1.000` parse rate (`1,641/1,641`) at `0.98 img/s`**.
+    - Single-shot `119.9 MB` `colab upload` hit proxy SSL write error; split into `10 × 12 MB` chunks with retries.
+  - **Clean Pilot Output (`I:\Development\GazeWard\data\unit2_pilot\labeled\` + uploaded to `d13e14f15@gmail.com` Drive `GazeWard/pseudo_labels/`):**
+    - `1,732` verified images (`train=1,471`, `val=261`, `178` zero-fg background images), `3,492` raw masks -> `3,058` labeled annotations (`379` `other` dropped).
+    - Class balance: `female_non_modest = 1,171` (38.3%), `female_modest = 480` (15.7%), `male = 1,407` (46.0%, including `101` `long_hair_male` hard negatives).
+    - Buckets: `coco_people=567`, `coco_bg_neg=100`, `hijab_abaya=133`, `south_asian=267`, `anime=332`, `portraits_hardneg=333`.
+  - **Visual Audit Findings (`ego-browser`, `96/96` images loaded, `0` broken; tab `p7` kept open):**
+    - Pixel-tight masks and accurate `male` / `long_hair_male` / `anime` / `south_asian` saree labels.
+    - **To fix before 15k–30k scale:** `(source hint: hijab_abaya)` in `build_rubric_prompt()` biased `Qwen3-VL-4B` to label uncovered-hair abaya photos (`abaya_000143`) and flat garment cutouts (`abaya_000042`) as `female_modest` (plus occasional noisy label on `coco_p_val_000724`). Remove source hint from prompt, add explicit uncovered-hair & garment-cutout rules, and upgrade teacher to `Qwen3.5-27B-FP8` / `Qwen3-VL-8B` when G4/A100/L4 return.
 
 ## In progress
 
-- Finishing Unit 1.5 auto-commit on `main`. Next: Unit 2 (`SAM 3.1` + `Qwen3.5-27B` pilot pseudo-labeling on Colab `d13e14f15@gmail.com`) once `HF_TOKEN` is supplied via `request_secret` and HF gates are accepted.
+- Finishing Unit 2 pilot auto-commit on `main` and handing back for Unit 2 scale-up / Unit 3 / Unit 4 sequencing decision.
 
 ## Next up
 
@@ -106,6 +121,7 @@ Valid statuses are `Template (uninitialized)`, `Initialized, awaiting approval`,
 - `roboflow/rf-detr` Context7 `/roboflow/rf-detr`: `RFDETRSegNano` / `RFDETRSegSmall` / `RFDETRSegMedium` constructors and `model.export(output_dir=..., opset_version=17, batch_size=1)` (`simplify`/`force` deprecated no-ops).
 - `timm` DINOv3 ConvNeXt-Tiny identifier: `convnext_tiny.dinov3_lvd1689m` (`pretrained=False` for Day-1 random-weight smoke test; pretrained weights on `facebook/dinov3-convnext-tiny-pretrain-lvd1689m` are gated on Hugging Face).
 - Local EP packages verified (2026-12-27): `onnx 1.24.0`, `onnxruntime 1.32.0`, `onnxruntime-ep-openvino 1.9.0` (plugin EP via `ort.register_execution_provider_library` + `ov_device`=`CPU`|`GPU.0`), `onnxruntime-directml 1.24.4` (`DmlExecutionProvider` with `enable_mem_pattern=False`, `ORT_SEQUENTIAL`).
+- Unit 2 teacher models & datasets verified (2026-12-27): `IDEA-Research/grounding-dino-base` + `facebook/sam2.1-hiera-large` (Apache 2.0, ungated), `Qwen/Qwen3-VL-4B-Instruct` via `vLLM` (T4 FP16 eager, `1.000` parse rate, `0.98 img/s`), `NaiveDev/coco-2017-instance` (`categories`, `person=0`), `mlnomad/imnet1k_abaya` (real photos), `Harshtherocking/indian-fashion-ecommerce`, `latentcat/animesfw`, `HuggingFaceM4/FairFace`, `flwrlabs/celeba`. (`herutriana44/hijab_dataset` rejected — contains binary masks only.)
 
 ## Session notes
 
