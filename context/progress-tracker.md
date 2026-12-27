@@ -5,17 +5,17 @@ Update this file after every meaningful implementation change with the current d
 ## Project status
 
 - Status: In progress
-- Last updated: 2026-12-28 00:18
+- Last updated: 2026-12-28 00:32
 
 Valid statuses are `Template (uninitialized)`, `Initialized, awaiting approval`, `In progress`, `Paused`, and `Complete`.
 
 ## Current phase
 
-- **Units 1, 1.5, 2, 3 & 4 COMPLETE** (`190.85 CU` remaining, `0` active assignments, `9.12 CU` total spent across Units 1–3). Portable `LLVM 22.1.0` + `xwin 0.10.0` (MSVC CRT `14.44.17.14` + Win11 SDK `10.0.26100`) toolchain is installed on `I:\Development\GazeWard\data\toolchains\`. C11 `ffi/ort_shim` (CPU + DirectML RX 5500 XT) and pure-`std` `desktop/` Blood core daemon (`gazeward-daemon.exe`, `0` lint findings, `14/14` native tests, RFC 6455 loopback WS with fragmentation, `11/11` live `ego-browser` E2E checks) are built and verified.
+- **Units 1, 1.5, 2, 3, 4 & 5 COMPLETE** (`190.85 CU` remaining, `0` active assignments, `9.12 CU` total spent across Units 1–3). Portable `LLVM 22.1.0` + `xwin 0.10.0` toolchain on `I:`, C11 `ffi/ort_shim`, pure-`std` `desktop/` Blood core daemon (`gazeward-daemon.exe`), and thin MV3 Vanilla TS + Bun browser extension (`extension/dist/`, `12/12` `bun test`, `0` Biome/TS errors, live + offline `ego-browser` E2E verified) are complete and committed.
 
 ## Current goal
 
-- Begin **Unit 5**: build `extension/` thin MV3 browser extension (Vanilla TypeScript + Bun, fail-closed CSS pre-blur, DOM Gaussian mask lock, minimal popup, Flag Miss capture), self-tested in `ego-browser` against `gazeward-daemon.exe`.
+- Begin **Unit 6**: build `desktop/` dual-mode `pkg/ui` (Normal view + Diagnostics drawer/tab with live telemetry and missed-frame review queue) and `ffi/win32_overlay` (DXGI Desktop Duplication + Direct2D `WDA_EXCLUDEFROMCAPTURE` click-through overlay).
 
 ## Completed
 
@@ -120,16 +120,28 @@ Valid statuses are `Template (uninitialized)`, `Initialized, awaiting approval`,
       - Standard: `abaya` `track_id=1 cls=1 score=0.736 blur=false` (`rtt=104.8ms`, `infer=89.13ms`); `anime` `track_id=2 cls=0 score=0.856 blur=true` (`rtt=112.3ms`, `infer=80.95ms`); `male` `track_id=3 cls=2 score=0.955 blur=false` (`rtt=83.6ms`, `infer=79.06ms`).
       - Strict: `abaya` `track_id=1 cls=1 score=0.736 blur=true` (`rtt=91.5ms`, `infer=79.31ms`); `anime` `track_id=2 cls=0 score=0.856 blur=true` (`rtt=115.6ms`, `infer=76.53ms`); `male` `track_id=3 cls=2 score=0.955 blur=false` (`rtt=81.8ms`, `infer=77.61ms`).
       - `flag_miss` wrote `data/unit4_test/daemon_data/review_queue/miss_36858933.json`; `get_status` reported `frames_inferred=6`, `active_streams=3`.
+- **2026-12-28 | Unit 5 Complete — Thin MV3 Browser Extension (`extension/`), Fail-Closed Pre-Blur & Live/Offline `ego-browser` E2E:**
+  - **Toolchain & config:** Installed devDependencies (`typescript@7.1.2`, `@types/bun@1.5.0`, `@types/chrome@0.3.10`, `@biomejs/biome@2.6.12`) with `BUN_INSTALL_CACHE_DIR` on `I:\Development\GazeWard\data\tmp\bun-cache`. Configured `extension/tsconfig.json`, `extension/biome.json` (`vcs.enabled=false`, 2-space indent), `extension/package.json`, and MV3 `extension/manifest.json` (`run_at: "document_start"`, `world: "ISOLATED"`, `all_frames: true`, `type: "module"` service worker).
+  - **Shared pure modules (`extension/src/shared/`):** `protocol.ts` (v=1 wire types + internal MV3 message guards), `site_rules.ts` (`normalizeDomain` + parent-domain matching matching `desktop/policy.blood`), `storage.ts` (bounds-sanitized `chrome.storage.local`), `state_machine.ts` (`pending_preblur -> placeholder` fail-closed timeout, late-verdict recovery, sticky manual `revealed`, instant `bypass`/`paused`).
+  - **Transport, content filter, popup & bundler:**
+    - `src/background/{ws_client.ts,index.ts}`: injectable `DaemonWsClient` (bounded exponential backoff `500ms..15s`, `20s` MV3 keepalive ping, RPC timeout/correlation, `siteRules` sync) + service worker handling `ext_infer_image_url` (`OffscreenCanvas`) and `Flag Miss` frame cache.
+    - `src/content/{preblur.css,capture.ts,overlay.ts,controller.ts,index.ts}`: `document_start` fail-closed CSS pre-blur, `384px` aspect-preserving RGB capture (`<48px` icon bypass, tainted-canvas fallback), Shadow DOM `backdrop-filter: blur(...)` overlay locked to `getBoundingClientRect()` (instant snap, zero easing) with fail-closed `--gw-veil` placeholder + `Reveal` button, single-in-flight `120ms` video sampling.
+    - `src/popup/{popup.html,popup.css,controller.ts,index.ts}`: `280px` minimal popup mirroring all 11 light/dark design tokens from `context/ui-context.md` (zero hardcoded raw hex outside `:root`), semantic `<fieldset>` segmented switch, inline SVG icons, per-site bypass toggle, `Pause`/`Resume`, `Flag Miss`, collapsible `Connection` settings.
+    - `scripts/build.ts`: `Bun.build()` -> `extension/dist/{background.js (23KB), content.js (28KB), popup.js (11KB), manifest.json, preblur.css, popup.html, popup.css, icons/icon-{16,48,128}.png}` (pure-TS `#1D6F63` shield PNG encoder).
+  - **Extension gates:** `bun run typecheck` (`0` errors), `bun run lint` (`0` errors/warnings across `20` files), `bun test` (`12 pass, 0 fail, 56 expect()`), `bun run build` (`extension/dist/` verified).
+  - **Live & Offline `ego-browser` E2E verification (`data/unit5_test/feed_test.html`, `round-21.mjs`, `round-22.mjs`, tab `p15` kept open; bundled real `extension/src/` modules as IIFE because Chromium blocks `<script type="module">` on `file://`):**
+    - **`UNIT5_LIVE_PASS`:** Standard (`icon=clear`, `abaya=clear`, `anime=masked` `maxDeltaPx=0`, `male=clear`, `ext_standard.png`); Strict + `180px` scroll (`abaya=masked` `maxDeltaPx=0`, `anime=masked` `maxDeltaPx=0`, `male=clear`, `ext_strict_scrolled.png`); `Flag Miss` toast `Queued miss_37449296` wrote `miss_37449296.bin` (`116,412` B) + `miss_37449296.json`; `Bypass this site` cleared all; `Filter this site` re-masked `abaya` & `anime`.
+    - **`UNIT5_OFFLINE_PASS`** (daemon stopped): `Daemon Offline` pill, `icon=clear`, all 3 photos held as `--gw-veil` `placeholder` (`maxDeltaPx=0`, `hasRevealBtn=true`, `ext_offline_placeholder.png`); clicking `Reveal` uncovered only `abaya` (`revealed`) while `anime` & `male` stayed `placeholder` (`ext_offline_revealed.png`).
+    - **Polish note for Unit 7:** `object-fit: cover` images crop top/bottom relative to uncropped natural coordinates sent to the model; add aspect-ratio crop projection in `overlay.ts` during polish.
 
 ## In progress
 
-- Handing back to planning model to start **Unit 5** (`extension/` MV3 browser extension, Vanilla TS + Bun, self-tested in `ego-browser`).
+- Handing back to planning model to start **Unit 6** (`desktop/` dual-mode `pkg/ui` + `ffi/win32_overlay`).
 
 ## Next up
 
-1. **Unit 5 (Next).** Build `extension/` thin MV3 browser extension (fail-closed CSS pre-blur, DOM Gaussian mask lock, minimal popup, Flag Miss capture), self-tested in `ego-browser`.
-2. **Unit 6.** Build `desktop/` dual-mode `pkg/ui` (Normal view + Diagnostics drawer/tab with live telemetry and missed-frame review queue) and `ffi/win32_overlay` (DXGI Desktop Duplication + Direct2D `WDA_EXCLUDEFROMCAPTURE` overlay).
-3. **Unit 7.** Mine flagged failures from real Edge/VLC usage (plus Unit 2/3 noted edge cases: 3 dual-box saree `FM` items, `coco_p_val_000071.jpg` feet-behind-donuts, tiny sunset silhouette `anime_female_000064.jpg`), run Wave 2 Colab hard-negative retraining for `WardDet` v2.1, and verify all v1 success criteria.
+1. **Unit 6 (Next).** Build `desktop/` dual-mode `pkg/ui` (Normal view + Diagnostics drawer/tab with live telemetry and missed-frame review queue) and `ffi/win32_overlay` (DXGI Desktop Duplication + Direct2D `WDA_EXCLUDEFROMCAPTURE` overlay).
+2. **Unit 7.** Mine flagged failures from real Edge/VLC usage (plus noted edge cases: 3 dual-box saree `FM` items, `coco_p_val_000071.jpg` feet-behind-donuts, tiny sunset silhouette `anime_female_000064.jpg`, `object-fit: cover` mask crop projection in `extension/src/content/overlay.ts`), run Wave 2 Colab hard-negative retraining for `WardDet` v2.1, and verify all v1 success criteria.
 
 ## Open questions
 
@@ -165,6 +177,7 @@ Valid statuses are `Template (uninitialized)`, `Initialized, awaiting approval`,
 - Local EP packages verified (2026-12-27): `onnx 1.24.0`, `onnxruntime 1.32.0`, `onnxruntime-ep-openvino 1.9.0` (plugin EP via `ort.register_execution_provider_library` + `ov_device`=`CPU`|`GPU.0`), `onnxruntime-directml 1.24.4` (`DmlExecutionProvider` with `enable_mem_pattern=False`, `ORT_SEQUENTIAL`).
 - Unit 2 teacher models & datasets verified (2026-12-27): `IDEA-Research/grounding-dino-base` + `facebook/sam2.1-hiera-large` (Apache 2.0, ungated), `Qwen/Qwen3-VL-4B-Instruct` via `vLLM` (T4 FP16 eager, `1.000` parse rate, `0.98 img/s`), `NaiveDev/coco-2017-instance` (`categories`, `person=0`), `mlnomad/imnet1k_abaya` (real photos), `Harshtherocking/indian-fashion-ecommerce`, `latentcat/animesfw`, `HuggingFaceM4/FairFace`, `flwrlabs/celeba`. (`herutriana44/hijab_dataset` rejected — contains binary masks only.)
 - Unit 4 toolchain & Blood `v0.0.22` verified (2026-12-28): `llvmorg-22.1.0` (`LLVM-22.1.0-win64.exe`), `xwin 0.10.0` (MSVC CRT `14.44.17.14` + Win11 SDK `10.0.26100`), Blood `share/blood/skill/references/language.md`, `blood guide effects`, `blood build --help`, `blood show --docs std.crypto.SipKey`, `blood show --sig std.sys.Fs.exists std.sys.Fs.write_atomic std.sys.Net.send std.sys.Net.recv_upto std.num.parse_u64 std.bytes.Bytes.to_str`, `blood map --sig std/crypto/siphash.blood`.
+- Unit 5 Chrome MV3 & Bun `1.5.0` verified (2026-12-28): Context7 `/websites/developer_chrome_extensions` (MV3 service worker WebSocket 20s keepalive ping) & `/websites/developer_chrome_extensions_reference_manifest` (`run_at: "document_start"`, `world: "ISOLATED"`, `background.type: "module"`, `action.default_popup`); local `bun build --help`, `bun test --help`, `@biomejs/biome@2.6.12`, `typescript@7.1.2`, `@types/bun@1.5.0`, `@types/chrome@0.3.10`.
 
 ## Session notes
 

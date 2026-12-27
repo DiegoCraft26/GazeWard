@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>GazeWard</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <main class="gw-popup" id="gw-popup-root">
+    <header class="gw-header">
+      <div class="gw-brand">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6l7-3z" />
+          <circle cx="12" cy="11.5" r="2.2" />
+        </svg>
+        <span>GazeWard</span>
+      </div>
+      <span class="gw-status-pill" id="gw-status-pill" data-status="offline">
+        <span class="gw-status-dot" aria-hidden="true"></span>
+        <span id="gw-status-text">Daemon Offline</span>
+      </span>
+    </header>
+
+    <section class="gw-card" aria-label="Detection mode">
+      <fieldset class="gw-segmented" aria-label="Policy mode">
+        <button type="button" class="gw-seg-btn" id="gw-mode-strict" aria-pressed="false">Strict</button>
+        <button type="button" class="gw-seg-btn" id="gw-mode-standard" aria-pressed="true">Standard</button>
+      </fieldset>
+      <p class="gw-caption" id="gw-mode-caption">Blur uncovered or revealing attire; keep modest attire clear.</p>
+      <div class="gw-meta">
+        <span id="gw-ep-label">EP: --</span>
+        <span id="gw-frames-label">0 frames</span>
+      </div>
+    </section>
+
+    <section class="gw-card" aria-label="Current site rule">
+      <div class="gw-site-row">
+        <span class="gw-domain" id="gw-domain-label">current page</span>
+        <button type="button" class="gw-btn" id="gw-site-toggle">Bypass this site</button>
+      </div>
+    </section>
+
+    <section class="gw-actions" aria-label="Primary actions">
+      <button type="button" class="gw-btn" id="gw-pause-btn">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="6" y="5" width="4" height="14" rx="1" />
+          <rect x="14" y="5" width="4" height="14" rx="1" />
+        </svg>
+        <span id="gw-pause-label">Pause</span>
+      </button>
+      <button type="button" class="gw-btn" id="gw-flag-btn">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M5 4v16" />
+          <path d="M5 5h12l-2 4 2 4H5" />
+        </svg>
+        <span>Flag Miss</span>
+      </button>
+    </section>
+
+    <div class="gw-toast" id="gw-toast" role="status" aria-live="polite"></div>
+
+    <details class="gw-details" id="gw-conn-details">
+      <summary>Connection</summary>
+      <form class="gw-conn-form" id="gw-conn-form">
+        <label class="gw-field">
+          <span>Daemon port</span>
+          <input class="gw-input" id="gw-port-input" type="number" min="1" max="65535" value="17845" />
+        </label>
+        <label class="gw-field">
+          <span>Local token</span>
+          <input class="gw-input" id="gw-token-input" type="password" autocomplete="off" placeholder="Paste data/token" />
+        </label>
+        <button type="submit" class="gw-btn gw-btn-primary" id="gw-save-conn-btn">Save &amp; Connect</button>
+      </form>
+    </details>
+  </main>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

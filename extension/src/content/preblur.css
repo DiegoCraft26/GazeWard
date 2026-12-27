@@ -1,0 +1,10 @@
+/* Fail-closed frame-0 pre-blur injected at document_start */
+img:not([data-gw-state="clear"]):not([data-gw-state="masked"]):not(
+  [data-gw-state="revealed"]
+),
+video:not([data-gw-state="clear"]):not([data-gw-state="masked"]):not(
+  [data-gw-state="revealed"]
+) {
+  /* biome-ignore lint/complexity/noImportantStyles: must override host page filter rules to guarantee fail-closed frame-0 pre-blur */
+  filter: blur(var(--gw-preblur-radius, 18px)) !important;
+}
