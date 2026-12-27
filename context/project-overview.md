@@ -29,7 +29,7 @@ GazeWard is a local, offline-first real-time visual modesty filter for Windows 1
 
 ### Detection and tracking (`WardDet`)
 
-- Two user-selectable policy modes: **Strict** (blur all real and stylized/anime female subjects) and **Standard** (blur non-modest or uncovered attire on real and stylized/anime female subjects).
+- Two user-selectable policy modes: **Strict** (blur all real and stylized/anime female subjects) and **Standard** (blur female subjects with uncovered hair/head, bare arms/legs, or tight/revealing clothing; keep modest/hijab/loose-covered attire unblurred).
 - Segmentation + persistent ID tracking (`RF-DETR-Seg` + `DINOv3 ConvNeXt-T`) with temporal hysteresis to prevent frame-to-frame mask flicker during video playback.
 - Coverage across global and South Asian attire, side profiles, dark scenes, mirrors, YouTube hover previews, and stylized/anime art, while minimizing false positives on long-haired men.
 

@@ -44,7 +44,7 @@ Do not modify these paths unless the user explicitly asks:
 - Never revert, reset, or overwrite unrelated uncommitted changes in the working tree.
 - Never run destructive git commands (such as `git reset --hard`, `git clean -fd`, force pushes, or branch deletion) without explicit user approval.
 - Never commit secrets, API keys, Hugging Face tokens, local WebSocket tokens, model weights, or flagged user screenshots from `review_queue/`.
-- **Commit preference.** Commit only when explicitly requested by the user. Present a clear summary of changed files and verification results at the end of each unit and wait for commit instructions.
+- **Commit preference.** Auto-commit cleanly after each completed and verified unit (still never committing secrets, `.onnx` weights, review-queue captures, or gitignored `data/`). Present a clear summary of changed files and verification results at the end of each unit.
 
 ## Keeping context in sync
 

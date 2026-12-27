@@ -5,17 +5,17 @@ Update this file after every meaningful implementation change with the current d
 ## Project status
 
 - Status: In progress
-- Last updated: 2026-12-24 15:46
+- Last updated: 2026-12-27 15:18
 
 Valid statuses are `Template (uninitialized)`, `Initialized, awaiting approval`, `In progress`, `Paused`, and `Complete`.
 
 ## Current phase
 
-- Unit 1 local Windows setup complete (except native Blood executable linking, which needs Clang/LLVM + MSVC Build Tools + Windows SDK); ready for Colab Day-1 ONNX parity gate and Unit 2.
+- **Unit 1 COMPLETE** (local Windows setup + Colab Day-1 ONNX export & ORT CPU parity gate verified on `d13e14f15@gmail.com` for 0.06 CU; 199.91 CU remaining). Ready for **Unit 2** (Colab pseudo-labeling) or optional Day-1 follow-up (`RFDETRSegNano` / INT8 / OpenVINO local latency check) and deciding on Clang + MSVC Build Tools install on `I:\Development\GazeWard\data\toolchains\`.
 
 ## Current goal
 
-- Run Colab Day-1 `RF-DETR-Seg` / `DINOv3 ConvNeXt-T` ONNX export & ORT CPU parity gate, and decide where to install LLVM Clang + VS Build Tools before Unit 4 native linking.
+- Confirm `WardDet` backbone sizing (`RFDETRSegNano` vs `RFDETRSegSmall` + INT8/OpenVINO/DirectML) based on real i5-10400 benchmarks, then start Unit 2 (`SAM 3.1` + `Qwen3.5-27B` pseudo-labeling on Colab `d13e14f15@gmail.com`).
 
 ## Completed
 
@@ -31,10 +31,24 @@ Valid statuses are `Template (uninitialized)`, `Initialized, awaiting approval`,
   - Scaffolded `ml/` (`requirements.txt`, `README.md`), `models/` (`manifest.schema.json`, `README.md`), `ffi/` (`ort_shim/`, `win32_overlay/`, `hello_shim/`), `extension/` (`package.json`, strict `tsconfig.json`, MV3 `manifest.json`), local `data/` subdirs, root `workspace.blood`, and `desktop/` (`blood new`).
   - Verified `gcc -std=c11 -Wall -Wextra -Werror -c ffi/hello_shim/hello_shim.c` passes.
   - Verified workspace `blood check` (`ok: check`), `blood lint` (`ok: 0 lint findings`), and `blood test --engine vm` (`passed=2 failed=0 refused=0`).
+- **2026-12-24 | Colab CLI & Day-1 parity prep:**
+  - Verified fresh User `PATH` loads `blood 0.0.22`, `gcc 16.2.0`, `bun 1.5.0`, `Python 3.12.10`, and `uv 0.13.10`.
+  - Installed **`google-colab-cli 0.8.1`** into Python 3.12 (`colab version` verified; uses bundled `colab_cli/oauth_config.json` with remote copy-paste OAuth2 stored in Windows Credential Manager via `WinVaultKeyring`). Not yet authenticated — awaiting user OAuth2 sign-in.
+  - Created Google Drive folder structure under `G:\My Drive\GazeWard\` (`data/raw`, `data/splits`, `pseudo_labels`, `checkpoints`, `exports`, `eval`) via mounted Google Drive for Desktop.
+  - Added [day1_onnx_parity.py](file:///I:/Development/GazeWard/ml/scripts/day1_onnx_parity.py) covering `dummy`, `rfdetr-seg` (`RFDETRSegSmall` default), and `dinov3-convnext-t` (`convnext_tiny.dinov3_lvd1689m`, random weights) with `max_abs_diff < 1e-3` parity check, latency measurement, SHA-256 hash, and JSON report output.
+- **2026-12-27 | Unit 1 Colab Day-1 ONNX export + ORT CPU parity gate & Drive migration (`d13e14f15@gmail.com`):**
+  - Verified `colab whoami` = `d13e14f15@gmail.com` (`199.97 CU` -> `199.91 CU`, `0.06 CU` spent, `0` active assignments; eligible GPUs: `G4`, `A100`, `L4`, `T4`).
+  - Removed the accidental empty `G:\My Drive\GazeWard` folder from the other DriveFS account (`nrshafi1@gmail.com`).
+  - Via `ego-browser` on `d13e14f15@gmail.com` (`u/6`), uploaded `Colab_Master_Plans_and_PordaGuard_v2.ipynb` to `My Drive/Colab Notebooks/`, created `My Drive/GazeWard/{data/raw,data/splits,pseudo_labels,checkpoints,exports,eval}`, and uploaded `day1_parity_report.json` to `GazeWard/exports/`.
+  - Provisioned Colab T4 (`day1`, since L4 briefly returned HTTP 503), ran [day1_onnx_parity.py](file:///I:/Development/GazeWard/ml/scripts/day1_onnx_parity.py), downloaded all artifacts to gitignored `I:\Development\GazeWard\data\day1_out\`, and immediately terminated `day1`.
+  - **Day-1 Parity & Local Intel Core i5-10400 ORT CPU (`1.31.1`) Benchmark Results (FP32, opset 17):**
+    - `dummy_smoke_test.onnx` (`1,028` params, `1×3×512×512`): `max_abs_diff = 4.17e-7` (**PASS**), i5-10400 med `2.7 ms` (374.6 FPS).
+    - `dinov3_convnext_tiny_tracker.onnx` (`convnext_tiny.dinov3_lvd1689m`, `27.82M` params, `106.0 MB`, `1×3×256×256`): `max_abs_diff = 3.81e-6` (**PASS**), i5-10400 med `73.1 ms` (13.7 FPS).
+    - `rfdetr-seg-small.onnx` (`RFDETRSegSmall`, `33.71M` params, `117.7 MB`, `1×3×384×384`): `dets` `max_abs_diff = 2.86e-5` (**PASS**), `labels` `3.48e-4` (**PASS**), raw unbounded `masks` logits `2.09e-3` (minor FP32 export drift on 100×96×96 logits), i5-10400 FP32 ORT CPU med `425.1 ms` (2.4 FPS). Combined student size = `61.53M` params (inside 45M–65M budget).
 
 ## In progress
 
-- Finishing Unit 1 initial git commit on `main`. Next: Colab Day-1 ONNX parity gate (plus deciding on LLVM Clang + MSVC Build Tools install before Unit 4 native `blood build`).
+- Unit 1 complete; awaiting user answers on (1) `RFDETRSegNano` + INT8/OpenVINO/DirectML speed check vs moving straight to Unit 2 pseudo-labeling, (2) installing LLVM Clang + VS Build Tools under `I:\Development\GazeWard\data\toolchains\` now vs waiting for Unit 4, and (3) whether to commit Unit 1 Day-1 changes (`ml/scripts/day1_onnx_parity.py` + `context/progress-tracker.md`).
 
 ## Next up
 
@@ -54,6 +68,12 @@ Valid statuses are `Template (uninitialized)`, `Initialized, awaiting approval`,
 
 ## Architecture decisions
 
+- **2026-12-27 | Locked user decisions for Units 1.5–7 (A1–A5):**
+  - **A1 (Gated HF weights):** Use `facebook/sam3`, `facebook/sam3.1`, and `facebook/dinov3-convnext-tiny-pretrain-lvd1689m`; collect `HF_TOKEN` securely when Unit 2 starts after user accepts licenses.
+  - **A2 (Policy rubric):** **Strict** = all female subjects (real + anime); **Standard** = uncovered hair/head, bare arms/legs, or tight/revealing clothing (keep modest/hijab/loose-covered attire unblurred).
+  - **A3 (Unit 2 dataset scaling):** Start with a `~2k–5k` diverse pilot (public COCO/OpenImages + South Asian + anime + video frames + long-haired men hard negatives), visually audit in `ego-browser`, then scale to `15k–30k`.
+  - **A4 (Unit execution order):** Sequential unit-by-unit (`Unit 1.5 -> Unit 2 -> Unit 3 -> Unit 4 -> Unit 5 -> Unit 6 -> Unit 7`), no day-based schedule.
+  - **A5 (Toolchain placement & git commits):** Install LLVM Clang + VS Build Tools under `I:\Development\GazeWard\data\toolchains\` when reaching Unit 4; auto-commit cleanly after each verified unit. All local artifacts, venvs, and caches default to gitignored `I:\Development\GazeWard\data\`.
 - **2026-12-24 | Name locked: GazeWard / WardDet.** Randomly selected from short-list after confirming `GazeShield`, `GazeKeep`, `GazeVeil`, `Sitr`, `Ghadd`, and `SafaView` already have active 2026 releases. User will rename local folder from `GardWard` to `GazeWard`; all scripts/configs use relative paths.
 - **2026-12-24 | Repo-local `data/` runtime storage.** Moved config, token, local models, and `review_queue/` out of `%APPDATA%\GazeWard\` into gitignored `data/` (`GAZEWARD_DATA_DIR` override) to keep `C:` lean. Global Bun/`uv` caches left untouched.
 - **2026-12-24 | Toolchain placement & workspace FFI layout.** Blood `v0.0.22` and `w64devkit v2.12.1` installed at standard `C:` paths; ORT `v1.32.0` CPU SDK unpacked inside gitignored `ffi/ort_shim/vendor/`. Blood workspace (`workspace.blood`) keeps each `ffi/*` C11 shim in its own package (`allow_ffi: true` on `desktop/package.blood`) to satisfy Blood `v0.0.22` `c_sources` containment.
@@ -70,6 +90,9 @@ Valid statuses are `Template (uninitialized)`, `Initialized, awaiting approval`,
 - `microsoft/onnxruntime` v1.32.0 CPU x64 release (2026-11-13): `https://github.com/microsoft/onnxruntime/releases/tag/v1.32.0`.
 - Windows `SetWindowDisplayAffinity` (`WDA_EXCLUDEFROMCAPTURE = 0x00000011`) and DXGI Desktop Duplication vs Windows Graphics Capture yellow border behavior (verify exact MinGW/Windows SDK header definitions during Unit 6).
 - ONNX Runtime DirectML 1.15.2 opset/operator limits (`DeformConv`, 5D `GridSample`) and `RF-DETR` DirectML IoU parity caveat (default to CPU / OpenVINO first).
+- `google-colab-cli` v0.8.1 (`https://github.com/googlecolab/google-colab-cli`, local `colab skill`, `colab help run`, and `colab_cli/auth.py` bundled `oauth_config.json` remote copy-paste OAuth2 flow).
+- `roboflow/rf-detr` Context7 `/roboflow/rf-detr`: `RFDETRSegNano` / `RFDETRSegSmall` / `RFDETRSegMedium` constructors and `model.export(output_dir=..., opset_version=17, batch_size=1)` (`simplify`/`force` deprecated no-ops).
+- `timm` DINOv3 ConvNeXt-Tiny identifier: `convnext_tiny.dinov3_lvd1689m` (`pretrained=False` for Day-1 random-weight smoke test; pretrained weights on `facebook/dinov3-convnext-tiny-pretrain-lvd1689m` are gated on Hugging Face).
 
 ## Session notes
 
