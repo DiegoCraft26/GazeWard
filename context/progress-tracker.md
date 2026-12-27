@@ -5,17 +5,17 @@ Update this file after every meaningful implementation change with the current d
 ## Project status
 
 - Status: In progress
-- Last updated: 2026-12-28 00:32
+- Last updated: 2026-12-28 00:46
 
 Valid statuses are `Template (uninitialized)`, `Initialized, awaiting approval`, `In progress`, `Paused`, and `Complete`.
 
 ## Current phase
 
-- **Units 1, 1.5, 2, 3, 4 & 5 COMPLETE** (`190.85 CU` remaining, `0` active assignments, `9.12 CU` total spent across Units 1–3). Portable `LLVM 22.1.0` + `xwin 0.10.0` toolchain on `I:`, C11 `ffi/ort_shim`, pure-`std` `desktop/` Blood core daemon (`gazeward-daemon.exe`), and thin MV3 Vanilla TS + Bun browser extension (`extension/dist/`, `12/12` `bun test`, `0` Biome/TS errors, live + offline `ego-browser` E2E verified) are complete and committed.
+- **Units 1, 1.5, 2, 3, 4, 5 & 6 COMPLETE** (`190.85 CU` remaining, `0` active assignments, `9.12 CU` total spent across Units 1–3). Portable `LLVM 22.1.0` + `xwin 0.10.0` toolchain on `I:`, C11 `ffi/ort_shim`, C11 `ffi/win32_overlay` (multi-monitor DXGI Desktop Duplication + `WDA_EXCLUDEFROMCAPTURE` + Gaussian blur overlay), dual-mode Blood `pkg/ui` desktop app + daemon (`gazeward-daemon.exe`, `19/19` native tests, real D3D12 Normal & Diagnostics windows visually verified on RX 5500 XT), and MV3 browser extension (`extension/dist/`, `12/12` `bun test`) are complete and committed.
 
 ## Current goal
 
-- Begin **Unit 6**: build `desktop/` dual-mode `pkg/ui` (Normal view + Diagnostics drawer/tab with live telemetry and missed-frame review queue) and `ffi/win32_overlay` (DXGI Desktop Duplication + Direct2D `WDA_EXCLUDEFROMCAPTURE` click-through overlay).
+- Begin **Unit 7**: mine flagged failures from real usage + noted Unit 2/3/5 edge cases, polish `object-fit: cover` mask projection, run Wave 2 Colab hard-negative retraining for `WardDet` v2.1 (if desired / within CU budget), and verify all v1 success criteria.
 
 ## Completed
 
@@ -133,15 +133,29 @@ Valid statuses are `Template (uninitialized)`, `Initialized, awaiting approval`,
     - **`UNIT5_LIVE_PASS`:** Standard (`icon=clear`, `abaya=clear`, `anime=masked` `maxDeltaPx=0`, `male=clear`, `ext_standard.png`); Strict + `180px` scroll (`abaya=masked` `maxDeltaPx=0`, `anime=masked` `maxDeltaPx=0`, `male=clear`, `ext_strict_scrolled.png`); `Flag Miss` toast `Queued miss_37449296` wrote `miss_37449296.bin` (`116,412` B) + `miss_37449296.json`; `Bypass this site` cleared all; `Filter this site` re-masked `abaya` & `anime`.
     - **`UNIT5_OFFLINE_PASS`** (daemon stopped): `Daemon Offline` pill, `icon=clear`, all 3 photos held as `--gw-veil` `placeholder` (`maxDeltaPx=0`, `hasRevealBtn=true`, `ext_offline_placeholder.png`); clicking `Reveal` uncovered only `abaya` (`revealed`) while `anime` & `male` stayed `placeholder` (`ext_offline_revealed.png`).
     - **Polish note for Unit 7:** `object-fit: cover` images crop top/bottom relative to uncropped natural coordinates sent to the model; add aspect-ratio crop projection in `overlay.ts` during polish.
+- **2026-12-28 | Unit 6 Complete — C11 `ffi/win32_overlay` (Multi-Monitor DXGI + `WDA_EXCLUDEFROMCAPTURE`) & Dual-Mode Blood `pkg/ui` Desktop App:**
+  - **C11 `ffi/win32_overlay` (`win32_overlay.{h,c}`, `smoke_test.c`, `package.blood`, `mod.blood`):**
+    - Enforces Invariant #2 unconditionally: creates hidden `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` popup, sets & verifies `WDA_EXCLUDEFROMCAPTURE (0x11)` BEFORE showing, and re-verifies before every render.
+    - Fixed dual-monitor DXGI Desktop Duplication (`output_idx` picked from target window center across outputs) and skipped uninitialized `LastPresentTime == 0 && AccumulatedFrames == 0` frames. `D2D1CreateFactory` verifies Direct2D runtime health (WinSDK `d2d1.h` under `-std=c11` lacks C vtable macros), while premultiplied BGRA `CreateDIBSection` + 3-pass separable Gaussian box blur + SDF anti-aliased rounded corners push atomically via `UpdateLayeredWindow`.
+    - Compiled `-std=c11 -Wall -Wextra -Werror -O2` (`-luser32 -lgdi32 -ld3d11 -ldxgi -ld2d1 -ldwmapi -lole32 -ldxguid`) and passed **`WIN32_OVERLAY_SMOKE_PASS`** (`abi=1`, `affinity_wda_exclude=1`, `foreground exe=msedge.exe rect=(0,0,1920,1032)`, `capture bytes=237312 wh=384x206 mean=42.63`, `render_masks_rc=0`, `affinity_after_show=1`).
+    - Wrapped behind `gw_win32_overlay.DesktopOverlay` service with `LiveDesktopOverlay` + `MockDesktopOverlay` layers.
+  - **Blood workspace & `pkg/ui` (`workspace.blood`, `desktop/package.blood`, `package.lock` 2,621 B):** Locked `8` verified dependencies including `ui` (`13 c_sources, 21 libs`, `allow_callbacks: ["blood_ui_live_relayout_cb"]`) and `ui.app`.
+  - **Overlay controller, config & dual-mode UI (`desktop/`):**
+    - `config.blood` (+ `config_tests.blood`): added `overlay_enabled`, `overlay_fps_cap`, `dark_theme`, `list_review_items`, and path-traversal-guarded `delete_review_item`.
+    - `overlay_ctrl.blood` (+ `overlay_ctrl_tests.blood`): `is_exe_allowed` + `OverlayRuntime.step` (allow-list, pause, `AccessLost` exponential backoff `250ms..2s`, `Timeout` flicker hold, `Strict` blur render).
+    - `ui_tokens.blood` (all 11 light/dark semantic tokens from `context/ui-context.md`, zero raw hex in `ui_app.blood`), `ui_app.blood` (+ `ui_app_tests.blood`: reducer + headless `ui.FakeShell` / `ui.OutlineText` tests for Normal & Diagnostics), `main.blood` (`--self-test` verifies ORT + overlay affinity, `--headless` runs loopback WS daemon + optional overlay step, default/`--ui` launches native `ui.app.run` with `--diagnostics` support).
+  - **Build, native D3D12 visual verification & regression:**
+    - `blood check --all-errors` (`ok: check`), `blood lint` (`0` findings in GazeWard code), `blood test` native (**`19/19 passed, 0 failed`**), `blood build gazeward_desktop.main --release` (`ok: built` linking all 13 `pkg/ui` C sources + `ort_shim` + `win32_overlay` with portable LLVM 22.1.0 + `xwin`), `--self-test` -> **`SELF_TEST_OK abi=1 active_ep=directml overlay_affinity=1`**.
+    - Captured real native D3D12 windows on RX 5500 XT via `PrintWindow(PW_RENDERFULLCONTENT)` (`data/tmp/capture_ui.py`) and visually inspected via `read_file`: **`desktop_normal.png` (`436x479`)** shows crisp dark header, `Active` pill, `Diagnostics`, `Strict`/`Standard` teal pill switch, `Pause (Ctrl+Alt+P)`, `Flag Miss`, `EP: directml`, `Overlay: Off`; **`desktop_diagnostics.png` (`876x699`)** shows `Live Telemetry`, green `WDA_EXCLUDEFROMCAPTURE: verified`, `DirectML` parity note, `Engine Controls`, `Site Rules`, `Overlay Apps`, and the real Unit 5 flagged item (`miss_37449296 | feed.example | Mode.Strict`) in `Review Queue`.
+    - **`UNIT6_REGRESSION_PASS`** (`data/ego/round-23.mjs` against newly built `--headless` daemon with fresh `Standard` `data/unit6_test/daemon_data`).
 
 ## In progress
 
-- Handing back to planning model to start **Unit 6** (`desktop/` dual-mode `pkg/ui` + `ffi/win32_overlay`).
+- Handing back to planning model to start **Unit 7** (Wave 2 hard-negative mining / retraining / polish & v1 final verification).
 
 ## Next up
 
-1. **Unit 6 (Next).** Build `desktop/` dual-mode `pkg/ui` (Normal view + Diagnostics drawer/tab with live telemetry and missed-frame review queue) and `ffi/win32_overlay` (DXGI Desktop Duplication + Direct2D `WDA_EXCLUDEFROMCAPTURE` overlay).
-2. **Unit 7.** Mine flagged failures from real Edge/VLC usage (plus noted edge cases: 3 dual-box saree `FM` items, `coco_p_val_000071.jpg` feet-behind-donuts, tiny sunset silhouette `anime_female_000064.jpg`, `object-fit: cover` mask crop projection in `extension/src/content/overlay.ts`), run Wave 2 Colab hard-negative retraining for `WardDet` v2.1, and verify all v1 success criteria.
+1. **Unit 7 (Next).** Mine flagged failures from real Edge/VLC usage (plus noted edge cases: 3 dual-box saree `FM` items, `coco_p_val_000071.jpg` feet-behind-donuts, tiny sunset silhouette `anime_female_000064.jpg`, `object-fit: cover` mask crop projection in `extension/src/content/overlay.ts`), run Wave 2 Colab hard-negative retraining for `WardDet` v2.1, and verify all v1 success criteria.
 
 ## Open questions
 
@@ -178,6 +192,7 @@ Valid statuses are `Template (uninitialized)`, `Initialized, awaiting approval`,
 - Unit 2 teacher models & datasets verified (2026-12-27): `IDEA-Research/grounding-dino-base` + `facebook/sam2.1-hiera-large` (Apache 2.0, ungated), `Qwen/Qwen3-VL-4B-Instruct` via `vLLM` (T4 FP16 eager, `1.000` parse rate, `0.98 img/s`), `NaiveDev/coco-2017-instance` (`categories`, `person=0`), `mlnomad/imnet1k_abaya` (real photos), `Harshtherocking/indian-fashion-ecommerce`, `latentcat/animesfw`, `HuggingFaceM4/FairFace`, `flwrlabs/celeba`. (`herutriana44/hijab_dataset` rejected — contains binary masks only.)
 - Unit 4 toolchain & Blood `v0.0.22` verified (2026-12-28): `llvmorg-22.1.0` (`LLVM-22.1.0-win64.exe`), `xwin 0.10.0` (MSVC CRT `14.44.17.14` + Win11 SDK `10.0.26100`), Blood `share/blood/skill/references/language.md`, `blood guide effects`, `blood build --help`, `blood show --docs std.crypto.SipKey`, `blood show --sig std.sys.Fs.exists std.sys.Fs.write_atomic std.sys.Net.send std.sys.Net.recv_upto std.num.parse_u64 std.bytes.Bytes.to_str`, `blood map --sig std/crypto/siphash.blood`.
 - Unit 5 Chrome MV3 & Bun `1.5.0` verified (2026-12-28): Context7 `/websites/developer_chrome_extensions` (MV3 service worker WebSocket 20s keepalive ping) & `/websites/developer_chrome_extensions_reference_manifest` (`run_at: "document_start"`, `world: "ISOLATED"`, `background.type: "module"`, `action.default_popup`); local `bun build --help`, `bun test --help`, `@biomejs/biome@2.6.12`, `typescript@7.1.2`, `@types/bun@1.5.0`, `@types/chrome@0.3.10`.
+- Unit 6 Blood `pkg/ui` & WinSDK DXGI/D2D1 verified (2026-12-28): `blood guide ui`, `blood guide ffi`, `blood guide packages`, `share/blood/skill/pkg.sig` (`ui.app.run`, `ui.Box`, `ui.Style`, `ui.Color`, `ui.View`, `ui.Scene.step_outline_with`, `ui.FakeShell`, `ui.OutlineText`), `blood show --sig std.sys.Fs` (`list`, `remove`), `blood show --docs std.sys.DirEntry`, Win11 SDK `10.0.26100` (`dxgi1_2.h` `COBJMACROS`, `d3d11.h` `COBJMACROS`, `d2d1.h` `D2D_USE_C_DEFINITIONS` / `D2D1CreateFactory`).
 
 ## Session notes
 

@@ -1,0 +1,77 @@
+namespace gazeward_desktop.overlay_ctrl
+
+test "is_exe_allowed matches case-insensitively" {
+    let allowed: Vec<str> = ["vlc.exe", "MPC-HC64.EXE"]
+    assert is_exe_allowed(allowed.view_of(), "VLC.EXE")
+    assert is_exe_allowed(allowed.view_of(), "mpc-hc64.exe")
+    assert !is_exe_allowed(allowed.view_of(), "notepad.exe")
+    assert !is_exe_allowed(allowed.view_of(), "")
+}
+
+test "overlay step enforces allow-list, paused, access-lost backoff, timeout, and render" {
+    let r = gw_win32_overlay.ScreenRect { left: 0, top: 0, right: 640, bottom: 480 }
+    let cfg = gazeward_desktop.config.Config { overlay_enabled: true, mode: .Strict }
+    let rt = OverlayRuntime.new()
+    let tr = gazeward_desktop.tracker.StreamTracker.new_seeded(
+        gazeward_desktop.policy.default_sip_key(),
+        2,
+        5000,
+    )
+
+    // 1. Paused hides overlay.
+    let paused_cfg = gazeward_desktop.config.Config { paused: true, ..cfg.clone() }
+    provide {
+        gw_win32_overlay.MockDesktopOverlay("vlc.exe", r, 0),
+        gw_ort_shim.MockInferenceEngine,
+        std.sys.Clock.Test,
+    } {
+        let out = rt.step(1, paused_cfg, mut tr, 1000)
+        assert out == .Hidden
+    }
+
+    // 2. Non-allowlisted EXE hides overlay.
+    provide {
+        gw_win32_overlay.MockDesktopOverlay("notepad.exe", r, 0),
+        gw_ort_shim.MockInferenceEngine,
+        std.sys.Clock.Test,
+    } {
+        let out = rt.step(1, cfg, mut tr, 1000)
+        assert out == .Hidden
+    }
+
+    // 3. AccessLost backs off with exponential delay without crashing.
+    provide {
+        gw_win32_overlay.MockDesktopOverlay("vlc.exe", r, -2),
+        gw_ort_shim.MockInferenceEngine,
+        std.sys.Clock.Test,
+    } {
+        let out1 = rt.step(1, cfg, mut tr, 1000)
+        assert out1 == .AccessLostBackoff
+        assert rt.backoff_until_ms == 1250
+        assert rt.backoff_ms == 500
+        let out2 = rt.step(1, cfg, mut tr, 1100)
+        assert out2 == .SkippedBackoff
+    }
+
+    // 4. Timeout keeps previous state cleanly.
+    provide {
+        gw_win32_overlay.MockDesktopOverlay("vlc.exe", r, -3),
+        gw_ort_shim.MockInferenceEngine,
+        std.sys.Clock.Test,
+    } {
+        let out = rt.step(1, cfg, mut tr, 2000)
+        assert out == .TimeoutKept
+    }
+
+    // 5. Strict mode renders both female classes (0 and 1), keeps male (2) clear.
+    provide {
+        gw_win32_overlay.MockDesktopOverlay("vlc.exe", r, 0),
+        gw_ort_shim.MockInferenceEngine,
+        std.sys.Clock.Test,
+    } {
+        let out = rt.step(1, cfg, mut tr, 3000)
+        assert out == .Rendered { blurred_count: 2 }
+        assert rt.frames_rendered == 1
+        assert rt.backoff_until_ms == 0
+    }
+}

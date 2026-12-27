@@ -1,0 +1,51 @@
+namespace gazeward_desktop.ui_tokens
+
+// Exact design tokens mirroring context/ui-context.md and extension/src/popup/popup.css.
+pub struct Palette {
+    pub bg: ui.Color
+    pub surface: ui.Color
+    pub surface_alt: ui.Color
+    pub text: ui.Color
+    pub text_muted: ui.Color
+    pub accent: ui.Color
+    pub border: ui.Color
+    pub error: ui.Color
+    pub warn: ui.Color
+    pub success: ui.Color
+    pub veil: ui.Color
+    pub on_accent: ui.Color
+}
+
+pub fn Palette.light() -> Palette {
+    Palette {
+        bg: ui.Color.from_rgb(0xF6F7F9, 1.0),
+        surface: ui.Color.from_rgb(0xFFFFFF, 1.0),
+        surface_alt: ui.Color.from_rgb(0xEDF0F4, 1.0),
+        text: ui.Color.from_rgb(0x11161D, 1.0),
+        text_muted: ui.Color.from_rgb(0x5A6573, 1.0),
+        accent: ui.Color.from_rgb(0x1D6F63, 1.0),
+        border: ui.Color.from_rgb(0xD8DFE8, 1.0),
+        error: ui.Color.from_rgb(0xC93B3B, 1.0),
+        warn: ui.Color.from_rgb(0xB87514, 1.0),
+        success: ui.Color.from_rgb(0x1E824C, 1.0),
+        veil: ui.Color.srgb(24, 30, 38, 0.72),
+        on_accent: ui.Color.from_rgb(0xFFFFFF, 1.0),
+    }
+}
+
+pub fn Palette.dark() -> Palette {
+    Palette {
+        bg: ui.Color.from_rgb(0x121417, 1.0),
+        surface: ui.Color.from_rgb(0x1B1F24, 1.0),
+        surface_alt: ui.Color.from_rgb(0x232931, 1.0),
+        text: ui.Color.from_rgb(0xEEF2F6, 1.0),
+        text_muted: ui.Color.from_rgb(0x94A0B0, 1.0),
+        accent: ui.Color.from_rgb(0x35B09D, 1.0),
+        border: ui.Color.from_rgb(0x2E3640, 1.0),
+        error: ui.Color.from_rgb(0xF06464, 1.0),
+        warn: ui.Color.from_rgb(0xE3A43B, 1.0),
+        success: ui.Color.from_rgb(0x3CC47A, 1.0),
+        veil: ui.Color.srgb(12, 15, 20, 0.80),
+        on_accent: ui.Color.from_rgb(0x11161D, 1.0),
+    }
+}

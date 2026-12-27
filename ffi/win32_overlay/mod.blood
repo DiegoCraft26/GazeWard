@@ -1,0 +1,266 @@
+namespace gw_win32_overlay
+
+@derive(Copy, Eq, Show)
+pub struct ScreenRect {
+    pub left: i32
+    pub top: i32
+    pub right: i32
+    pub bottom: i32
+}
+
+pub struct ForegroundWindow {
+    pub exe_name: str
+    pub rect: ScreenRect
+}
+
+pub struct CaptureFrame {
+    pub width: i32
+    pub height: i32
+    pub rgb_bytes: Vec<u8>
+}
+
+pub enum OverlayError {
+    InitFailed { msg: str }
+    AffinityFailed { msg: str }
+    AccessLost
+    Timeout
+    InvalidArg { msg: str }
+}
+
+extern service Win32OverlayC {
+    fn abi_version() -> i32 = "gw_ov_abi_version"
+    fn create() -> u64 = "gw_ov_create"
+    fn destroy(handle: u64) = "gw_ov_destroy"
+    fn verify_affinity(handle: u64) -> i32 = "gw_ov_verify_affinity"
+    fn poll_foreground(
+        handle: u64,
+        mut exe_buf: [u8],
+        exe_cap: i32,
+        mut out_rect4: [i32],
+    ) -> i32 = "gw_ov_poll_foreground"
+    fn capture_rect_rgb(
+        handle: u64,
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        max_side: i32,
+        mut out_rgb: [u8],
+        out_cap: i32,
+        mut out_wh2: [i32],
+    ) -> i32 = "gw_ov_capture_rect_rgb"
+    fn render_masks(
+        handle: u64,
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        boxes4: [f32],
+        box_count: i32,
+        blur_radius: i32,
+    ) -> i32 = "gw_ov_render_masks"
+    fn hide(handle: u64) = "gw_ov_hide"
+    fn last_error_slice(mut out_buf: [u8], cap: i32) -> i32 = "gw_ov_last_error_slice"
+}
+
+fn read_last_error() -> str needs { Win32OverlayC } {
+    let buf: Vec<u8> = Vec.with_capacity(512)
+    for _i in 0..512u64 {
+        buf.push(0)
+    }
+    let n = Win32OverlayC.last_error_slice(mut buf.items.slice_mut(0, 512), 512)
+    if n <= 0 {
+        return "unknown win32_overlay error"
+    }
+    std.text.from_utf8_slice(buf.view_of()[0..n.to_u64()]) catch {
+        std.Malformed { .. } => "non-utf8 win32_overlay error"
+    }
+}
+
+pub fn abi_version() -> i32 needs { Win32OverlayC } {
+    Win32OverlayC.abi_version()
+}
+
+pub fn open_overlay() -> u64 needs { Win32OverlayC } fails { OverlayError } {
+    let h = Win32OverlayC.create()
+    if h == 0 {
+        fail .InitFailed { msg: read_last_error() }
+    }
+    if Win32OverlayC.verify_affinity(h) != 1 {
+        Win32OverlayC.destroy(h)
+        fail .AffinityFailed { msg: "WDA_EXCLUDEFROMCAPTURE verification failed" }
+    }
+    h
+}
+
+pub fn close_overlay(handle: u64) needs { Win32OverlayC } {
+    if handle != 0 {
+        Win32OverlayC.destroy(handle)
+    }
+}
+
+pub fn verify_affinity(handle: u64) -> bool needs { Win32OverlayC } {
+    handle != 0 && Win32OverlayC.verify_affinity(handle) == 1
+}
+
+pub service DesktopOverlay {
+    fn poll_foreground(handle: u64) -> Option<ForegroundWindow>
+    fn capture_rect_rgb(handle: u64, rect: ScreenRect, max_side: i32) -> CaptureFrame fails { OverlayError }
+    fn render_masks(handle: u64, rect: ScreenRect, boxes4: [f32], blur_radius: i32) fails { OverlayError }
+    fn hide(handle: u64)
+}
+
+pub layer LiveDesktopOverlay: DesktopOverlay needs { Win32OverlayC } {
+    fn poll_foreground(handle: u64) -> Option<ForegroundWindow> {
+        let exe_buf: Vec<u8> = Vec.with_capacity(260)
+        for _i in 0..260u64 {
+            exe_buf.push(0)
+        }
+        let rect4: Vec<i32> = [0, 0, 0, 0]
+        let n = Win32OverlayC.poll_foreground(
+            handle,
+            mut exe_buf.items.slice_mut(0, 260),
+            260,
+            mut rect4.items.slice_mut(0, 4),
+        )
+        if n <= 0 {
+            return .None
+        }
+        let exe = std.text.from_utf8_slice(exe_buf.view_of()[0..n.to_u64()]) catch {
+            std.Malformed { .. } => return .None
+        }
+        .Some(ForegroundWindow {
+            exe_name: exe,
+            rect: ScreenRect {
+                left: rect4[0],
+                top: rect4[1],
+                right: rect4[2],
+                bottom: rect4[3],
+            },
+        })
+    }
+
+    fn capture_rect_rgb(handle: u64, rect: ScreenRect, max_side: i32) -> CaptureFrame fails { OverlayError } {
+        let cap = (max_side.to_u64() * max_side.to_u64() * 3u64)
+        let rgb: Vec<u8> = Vec.with_capacity(cap)
+        for _i in 0..cap {
+            rgb.push(0)
+        }
+        let wh2: Vec<i32> = [0, 0]
+        let n = Win32OverlayC.capture_rect_rgb(
+            handle,
+            rect.left,
+            rect.top,
+            rect.right,
+            rect.bottom,
+            max_side,
+            mut rgb.items.slice_mut(0, cap),
+            cap.to_i32(),
+            mut wh2.items.slice_mut(0, 2),
+        )
+        if n == -2 {
+            fail .AccessLost
+        }
+        if n == -3 {
+            fail .Timeout
+        }
+        if n < 0 {
+            fail .InvalidArg { msg: read_last_error() }
+        }
+        let out_len = n.to_u64()
+        let out: Vec<u8> = Vec.with_capacity(out_len)
+        for i in 0..out_len {
+            out.push(rgb[i])
+        }
+        CaptureFrame {
+            width: wh2[0],
+            height: wh2[1],
+            rgb_bytes: out,
+        }
+    }
+
+    fn render_masks(handle: u64, rect: ScreenRect, boxes4: [f32], blur_radius: i32) fails { OverlayError } {
+        let count = (boxes4.len() / 4).to_i32()
+        let rc = Win32OverlayC.render_masks(
+            handle,
+            rect.left,
+            rect.top,
+            rect.right,
+            rect.bottom,
+            boxes4,
+            count,
+            blur_radius,
+        )
+        if rc == -5 {
+            fail .AffinityFailed { msg: read_last_error() }
+        }
+        if rc != 0 {
+            fail .InitFailed { msg: read_last_error() }
+        }
+    }
+
+    fn hide(handle: u64) {
+        Win32OverlayC.hide(handle)
+    }
+}
+
+pub layer MockDesktopOverlay(
+    exe_name: str,
+    rect: ScreenRect,
+    sim_err: i32,
+): DesktopOverlay {
+    fn poll_foreground(_handle: u64) -> Option<ForegroundWindow> {
+        if exe_name.is_empty() {
+            .None
+        } else {
+            .Some(ForegroundWindow { exe_name: exe_name.clone(), rect })
+        }
+    }
+
+    fn capture_rect_rgb(_handle: u64, _rect: ScreenRect, _max_side: i32) -> CaptureFrame fails { OverlayError } {
+        if sim_err == -2 {
+            fail .AccessLost
+        }
+        if sim_err == -3 {
+            fail .Timeout
+        }
+        CaptureFrame {
+            width: 4,
+            height: 4,
+            rgb_bytes: [
+                128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+                128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+                128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+                128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+            ],
+        }
+    }
+
+    fn render_masks(_handle: u64, _rect: ScreenRect, _boxes4: [f32], _blur_radius: i32) fails { OverlayError } {
+        if sim_err == -5 {
+            fail .AffinityFailed { msg: "mock affinity failure" }
+        }
+    }
+
+    fn hide(_handle: u64) {
+        ()
+    }
+}
+
+test "mock desktop overlay returns foreground window and frame" {
+    let r = ScreenRect { left: 10, top: 20, right: 650, bottom: 500 }
+    provide { MockDesktopOverlay("vlc.exe", r, 0) } {
+        let fg = DesktopOverlay.poll_foreground(1)
+        match fg {
+            .Some(w) => {
+                assert w.exe_name == "vlc.exe"
+                assert w.rect.right == 650
+            }
+            .None => assert false
+        }
+        let frame = DesktopOverlay.capture_rect_rgb(1, r, 384)?
+        assert frame.width == 4 && frame.height == 4 && frame.rgb_bytes.len() == 48
+        DesktopOverlay.render_masks(1, r, [0.1, 0.1, 0.5, 0.8], 18)?
+        DesktopOverlay.hide(1)
+    }
+}

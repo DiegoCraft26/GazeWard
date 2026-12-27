@@ -33,5 +33,13 @@ test "config atomic round-trip and corrupt file rejection" {
         let rid = save_review_item("data", "tab1:img0", "example.com", .Strict, "slipped through", [], 123456)?
         assert rid == "miss_123456"
         assert std.sys.Fs.exists("data/review_queue/miss_123456.json")?
+
+        let items = list_review_items("data")
+        assert items.len() == 1
+        assert items[0].id == "miss_123456"
+        assert items[0].domain == "example.com"
+        assert delete_review_item("data", "miss_123456")
+        assert list_review_items("data").is_empty()
+        assert !delete_review_item("data", "../escape")
     }
 }

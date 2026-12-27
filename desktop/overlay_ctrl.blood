@@ -1,0 +1,156 @@
+namespace gazeward_desktop.overlay_ctrl
+
+@derive(Eq, Show, Copy)
+pub enum OverlayStepOutcome {
+    Hidden
+    SkippedBackoff
+    TimeoutKept
+    AccessLostBackoff
+    Rendered { blurred_count: u64 }
+    Error
+}
+
+pub struct OverlayRuntime {
+    pub backoff_until_ms: u64 = 0
+    pub backoff_ms: u64 = 250
+    pub active_exe: str = ""
+    pub last_infer_ms: f64 = 0.0
+    pub frames_rendered: u64 = 0
+}
+
+pub fn OverlayRuntime.new() -> OverlayRuntime {
+    OverlayRuntime {}
+}
+
+pub fn is_exe_allowed(allow_exes: [str], exe_name: str) -> bool {
+    let target = gazeward_desktop.policy.ascii_lower(exe_name.trim())
+    if target.is_empty() {
+        return false
+    }
+    for i in 0..allow_exes.len() {
+        let entry = gazeward_desktop.policy.ascii_lower(allow_exes[i].trim())
+        if !entry.is_empty() && entry == target {
+            return true
+        }
+    }
+    false
+}
+
+pub fn OverlayRuntime.step(
+    mut rt: OverlayRuntime,
+    handle: u64,
+    cfg: gazeward_desktop.config.Config,
+    mut tr: gazeward_desktop.tracker.StreamTracker,
+    now_ms: u64,
+) -> OverlayStepOutcome needs { gw_win32_overlay.DesktopOverlay, gw_ort_shim.InferenceEngine, std.sys.Clock } {
+    if !cfg.overlay_enabled || cfg.paused {
+        gw_win32_overlay.DesktopOverlay.hide(handle)
+        rt.active_exe = ""
+        return .Hidden
+    }
+    if now_ms < rt.backoff_until_ms {
+        return .SkippedBackoff
+    }
+
+    let fg = match gw_win32_overlay.DesktopOverlay.poll_foreground(handle) {
+        .Some(w) => w
+        .None => {
+            gw_win32_overlay.DesktopOverlay.hide(handle)
+            rt.active_exe = ""
+            return .Hidden
+        }
+    }
+    if !is_exe_allowed(cfg.allow_exes.view_of(), fg.exe_name) {
+        gw_win32_overlay.DesktopOverlay.hide(handle)
+        rt.active_exe = fg.exe_name
+        return .Hidden
+    }
+    rt.active_exe = fg.exe_name.clone()
+
+    let frame = gw_win32_overlay.DesktopOverlay.capture_rect_rgb(handle, fg.rect, 384) catch {
+        gw_win32_overlay.OverlayError.AccessLost => {
+            gw_win32_overlay.DesktopOverlay.hide(handle)
+            rt.backoff_until_ms = now_ms + rt.backoff_ms
+            let next_b = rt.backoff_ms * 2
+            rt.backoff_ms = if next_b > 2000 { 2000 } else { next_b }
+            return .AccessLostBackoff
+        }
+        gw_win32_overlay.OverlayError.Timeout => return .TimeoutKept
+        gw_win32_overlay.OverlayError.InitFailed { .. }
+        | gw_win32_overlay.OverlayError.AffinityFailed { .. }
+        | gw_win32_overlay.OverlayError.InvalidArg { .. } => return .Error
+    }
+
+    rt.backoff_ms = 250
+    rt.backoff_until_ms = 0
+
+    let res = gw_ort_shim.InferenceEngine.detect(
+        frame.rgb_bytes.view_of(),
+        frame.width,
+        frame.height,
+        cfg.score_threshold,
+    ) catch {
+        gw_ort_shim.OrtError.OpenFailed { .. }
+        | gw_ort_shim.OrtError.InferFailed { .. } => return .Error
+    }
+    rt.last_infer_ms = res.infer_ms
+
+    let track_inputs: Vec<gazeward_desktop.tracker.TrackInput> = Vec.with_capacity(res.dets.len())
+    for i in 0..res.dets.len() {
+        let d = res.dets[i]
+        let blur = match gazeward_desktop.policy.class_from_id(d.class_id) {
+            .Some(cls) => gazeward_desktop.policy.should_blur(
+                cfg.mode,
+                cls,
+                d.score,
+                cfg.score_threshold,
+                .Filter,
+                cfg.paused,
+            )
+            .None => false
+        }
+        track_inputs.push(gazeward_desktop.tracker.TrackInput {
+            box_xyxy: gazeward_desktop.tracker.TrackBox { x1: d.x1, y1: d.y1, x2: d.x2, y2: d.y2 },
+            class_id: d.class_id,
+            score: d.score,
+            blur,
+        })
+    }
+
+    let regions = tr.update("overlay:${fg.exe_name}", track_inputs.view_of())
+    let boxes4: Vec<f32> = Vec.with_capacity(regions.len() * 4)
+    let blurred_count: u64 = 0
+    for i in 0..regions.len() {
+        let r = regions[i]
+        if r.blur {
+            boxes4.push(r.x1.to_f32())
+            boxes4.push(r.y1.to_f32())
+            boxes4.push(r.x2.to_f32())
+            boxes4.push(r.y2.to_f32())
+            blurred_count += 1
+        }
+    }
+
+    if blurred_count == 0 {
+        gw_win32_overlay.DesktopOverlay.hide(handle)
+        return .Rendered { blurred_count: 0 }
+    }
+
+    gw_win32_overlay.DesktopOverlay.render_masks(
+        handle,
+        fg.rect,
+        boxes4.view_of(),
+        cfg.blur_radius.to_i32(),
+    ) catch {
+        gw_win32_overlay.OverlayError.AffinityFailed { .. }
+        | gw_win32_overlay.OverlayError.InitFailed { .. }
+        | gw_win32_overlay.OverlayError.AccessLost
+        | gw_win32_overlay.OverlayError.Timeout
+        | gw_win32_overlay.OverlayError.InvalidArg { .. } => {
+            gw_win32_overlay.DesktopOverlay.hide(handle)
+            return .Error
+        }
+    }
+    rt.frames_rendered += 1
+    .Rendered { blurred_count }
+}

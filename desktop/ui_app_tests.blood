@@ -1,0 +1,92 @@
+namespace gazeward_desktop.ui_app
+
+fn sample_state() -> UiState {
+    UiState {
+        cfg: gazeward_desktop.config.default_config(),
+        data_dir: "data",
+        active_ep: "directml",
+        model_name: "warddet_seg_small_v1",
+        model_hash: "71021d08",
+        daemon_online: true,
+        overlay_affinity_ok: true,
+        frames_inferred: 6,
+        last_infer_ms: 76.5,
+        active_streams: 3,
+        active_target: "msedge.exe",
+        diagnostics_open: false,
+        toast: "",
+        review_items: [
+            gazeward_desktop.config.ReviewRecord {
+                id: "miss_100",
+                timestamp_ms: 100,
+                stream_id: "tab:1",
+                domain: "example.com",
+                mode: .Strict,
+                note: "test miss",
+                frame_file: "miss_100.bin",
+            },
+        ],
+    }
+}
+
+test "ui reducer toggles mode, pause, overlay, controls, theme, and rules" {
+    let s = sample_state()
+    assert apply_ui_msg(mut s, .SetStrict) == .PersistConfig
+    assert s.cfg.mode == .Strict
+
+    assert apply_ui_msg(mut s, .TogglePause) == .PersistConfig
+    assert s.cfg.paused
+
+    assert apply_ui_msg(mut s, .ToggleOverlay) == .PersistConfig
+    assert s.cfg.overlay_enabled
+
+    let prev_b = s.cfg.blur_radius
+    assert apply_ui_msg(mut s, .BlurUp) == .PersistConfig
+    assert s.cfg.blur_radius == prev_b + 2
+
+    let prev_t = s.cfg.fail_closed_timeout_ms
+    assert apply_ui_msg(mut s, .TimeoutUp) == .PersistConfig
+    assert s.cfg.fail_closed_timeout_ms == prev_t + 25
+
+    let prev_f = s.cfg.overlay_fps_cap
+    assert apply_ui_msg(mut s, .FpsUp) == .PersistConfig
+    assert s.cfg.overlay_fps_cap == prev_f + 1
+
+    assert apply_ui_msg(mut s, .ToggleTheme) == .PersistConfig
+    assert !s.cfg.dark_theme
+
+    assert apply_ui_msg(mut s, .AddExampleSiteRule) == .PersistConfig
+    assert s.cfg.site_rules.len() == 1
+    assert apply_ui_msg(mut s, .ToggleSiteRule(0)) == .PersistConfig
+    assert s.cfg.site_rules[0].action == .Filter
+    assert apply_ui_msg(mut s, .ToggleSiteRule(0)) == .PersistConfig
+    assert s.cfg.site_rules[0].action == .Allow
+    assert apply_ui_msg(mut s, .RemoveSiteRule(0)) == .PersistConfig
+    assert s.cfg.site_rules.is_empty()
+
+    assert apply_ui_msg(mut s, .DeleteReviewItem(0)) == .DeleteReview { id: "miss_100" }
+    assert apply_ui_msg(mut s, .ToggleDiagnostics) == .RefreshQueue
+    assert s.diagnostics_open
+    assert apply_ui_msg(mut s, .CloseDiagnostics) == .None
+    assert !s.diagnostics_open
+}
+
+test "headless pkg/ui renders Normal and Diagnostics views cleanly" {
+    let s = sample_state()
+    let scene_n: ui.Scene<UiMsg> = ui.Scene.open(4096, 420.0, 440.0)
+    let sh_n = ui.FakeShell {}
+    let text = ui.OutlineText {}
+
+    let _ = ui.Scene.step_outline_with(mut scene_n, s, mut sh_n, text, draw_ui)
+    assert sh_n.quads > 0
+    assert sh_n.runs > 0
+    assert sh_n.hits > 0
+
+    let scene_d: ui.Scene<UiMsg> = ui.Scene.open(4096, 860.0, 660.0)
+    let sh_d = ui.FakeShell {}
+    s.diagnostics_open = true
+    let _ = ui.Scene.step_outline_with(mut scene_d, s, mut sh_d, text, draw_ui)
+    assert sh_d.quads > sh_n.quads
+    assert sh_d.runs > sh_n.runs
+    assert sh_d.hits > sh_n.hits
+}

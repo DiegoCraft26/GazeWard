@@ -23,6 +23,9 @@ pub struct Config {
     pub model_dir: str = "data/models"
     pub dll_dir: str = "data/runtime/directml"
     pub review_queue_max_mb: u64 = 256
+    pub overlay_enabled: bool = false
+    pub overlay_fps_cap: u32 = 8
+    pub dark_theme: bool = true
 }
 
 @derive(std.Json, Eq, Show)
@@ -147,4 +150,53 @@ pub fn save_review_item(
     let jpath = std.path.join(rq_dir, "$id.json")
     std.sys.Fs.write_atomic(jpath, std.json.encode<ReviewRecord>(rec))?
     id
+}
+
+pub fn list_review_items(data_dir: str) -> Vec<ReviewRecord> needs { std.sys.Fs } {
+    let rq_dir = std.path.join(data_dir, "review_queue")
+    let out: Vec<ReviewRecord> = []
+    let entries = std.sys.Fs.list(rq_dir) catch {
+        std.sys.IoError { .. } => return out
+    }
+    for i in 0..entries.len() {
+        let name = entries[i].name
+        if !name.ends_with(".json") {
+            continue
+        }
+        let full = std.path.join(rq_dir, name)
+        let raw = std.sys.Fs.read_text(full) catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => continue
+        }
+        let rec: Option<ReviewRecord> = try {
+            .Some(std.json.decode<ReviewRecord>(raw)?)
+        } catch {
+            std.json.Bad { .. } => .None
+        }
+        if rec is .Some(item) {
+            out.push(item)
+        }
+    }
+    out
+}
+
+pub fn delete_review_item(data_dir: str, id: str) -> bool needs { std.sys.Fs } {
+    if id.is_empty() || id.contains("/") || id.contains("\\") || id.contains("..") {
+        return false
+    }
+    let rq_dir = std.path.join(data_dir, "review_queue")
+    let jpath = std.path.join(rq_dir, "$id.json")
+    let bpath = std.path.join(rq_dir, "$id.bin")
+    let removed_json = try {
+        std.sys.Fs.remove(jpath)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    let _removed_bin = try {
+        std.sys.Fs.remove(bpath)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    removed_json
 }

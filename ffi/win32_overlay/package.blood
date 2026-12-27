@@ -1,0 +1,13 @@
+Package {
+    name: "gw_win32_overlay"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["gw_ov_*"]
+        windows: Link {
+            c_sources: ["win32_overlay.c"]
+            include_dirs: ["."]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"]
+            libs: ["user32", "gdi32", "d3d11", "dxgi", "d2d1", "dwmapi", "ole32", "dxguid"]
+        }
+    }
+}
