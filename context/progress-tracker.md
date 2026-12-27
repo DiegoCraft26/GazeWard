@@ -5,17 +5,17 @@ Update this file after every meaningful implementation change with the current d
 ## Project status
 
 - Status: In progress
-- Last updated: 2026-12-27 18:08
+- Last updated: 2026-12-27 20:36
 
 Valid statuses are `Template (uninitialized)`, `Initialized, awaiting approval`, `In progress`, `Paused`, and `Complete`.
 
 ## Current phase
 
-- **Units 1, 1.5 & Unit 2 Pilot COMPLETE** (`197.51 CU` remaining, `0` active assignments). Pilot produced **`1,732` clean photos / `3,058` labeled COCO instances** with pixel-tight GDINO+SAM 2.1 Large masks and `1.000` vLLM JSON parse rate; visual audit in `ego-browser` identified a minor `source hint` bias on `female_modest` to fix before scaling to 15k–30k.
+- **Units 1, 1.5 & 2 COMPLETE** (`194.56 CU` remaining, `0` active assignments, `5.41 CU` total spent across Units 1–2). Merged Unit 2 dataset (`I:\Development\GazeWard\data\unit2_dataset\`) contains **`4,227` unique images / `7,053` labeled foreground COCO instances** (`train=3,594`, `valid=420`, `test=213`), visually audited in `ego-browser` (`96/96` loaded, `0` broken) and uploaded to `d13e14f15@gmail.com` Drive `GazeWard/data/splits/`.
 
 ## Current goal
 
-- Fix `source hint` bias in `build_rubric_prompt()` (and use `Qwen3.5-27B-FP8` / `Qwen3-VL-8B` when G4/A100/L4 return), then decide whether to scale Unit 2 to 15k–30k, kick off a Unit 3 student training baseline on the 1.7k pilot, or build Unit 4 (`ffi/ort_shim` + Blood core daemon, 0 CU).
+- Begin **Unit 3**: train `RFDETRSegSmall` (384×384) / `RFDETRSegNano` (312×312) + `DINOv3 ConvNeXt-T` tracker on Colab using the Unit 2 Roboflow COCO splits, export FP32 ONNX + `manifest.json`, and verify real-image DirectML (RX 5500 XT) vs ORT CPU IoU parity.
 
 ## Completed
 
@@ -71,21 +71,30 @@ Valid statuses are `Template (uninitialized)`, `Initialized, awaiting approval`,
     - Buckets: `coco_people=567`, `coco_bg_neg=100`, `hijab_abaya=133`, `south_asian=267`, `anime=332`, `portraits_hardneg=333`.
   - **Visual Audit Findings (`ego-browser`, `96/96` images loaded, `0` broken; tab `p7` kept open):**
     - Pixel-tight masks and accurate `male` / `long_hair_male` / `anime` / `south_asian` saree labels.
-    - **To fix before 15k–30k scale:** `(source hint: hijab_abaya)` in `build_rubric_prompt()` biased `Qwen3-VL-4B` to label uncovered-hair abaya photos (`abaya_000143`) and flat garment cutouts (`abaya_000042`) as `female_modest` (plus occasional noisy label on `coco_p_val_000724`). Remove source hint from prompt, add explicit uncovered-hair & garment-cutout rules, and upgrade teacher to `Qwen3.5-27B-FP8` / `Qwen3-VL-8B` when G4/A100/L4 return.
+    - **To fix before 15k–30k scale:** `(source hint: hijab_abaya)` in `build_rubric_prompt()` biased `Qwen3-VL-4B` to label uncovered-hair abaya photos (`abaya_000143`) and flat garment cutouts (`abaya_000042`) as `female_modest` (plus occasional noisy label on `coco_p_val_000724`). Resolved in the Unit 2 completion run below.
+- **2026-12-27 | Unit 2 Complete — De-biased Rubric, Expansion Shard, RF-DETR COCO Splits & Visual Audit (`194.56 CU` remaining, `0` active assignments; `2.95 CU` spent in Unit 2 completion):**
+  - **Prompt de-bias & pipeline hardening:** Removed `(source hint: {bucket})` from `build_rubric_prompt()` in [unit2_label_qwen.py](file:///I:/Development/GazeWard/ml/scripts/unit2_label_qwen.py) and added explicit uncovered-hair (`female_non_modest`), full-hair-cover (`female_modest`), and living-human / hanger / mannequin / headless torso / neck stump / product collage (`other`) rules; added `--relabel-ids-file`, `load_latest_labels()`, and round-robin bucket interleaving in `build_audit_gallery()`. Added `--exclude-hashes-file` and `--custom-quotas` to [unit2_build_pilot.py](file:///I:/Development/GazeWard/ml/scripts/unit2_build_pilot.py). Created [unit2_merge_splits.py](file:///I:/Development/GazeWard/ml/scripts/unit2_merge_splits.py) (`85/10/5` stratified split into Roboflow COCO `train/`/`valid/`/`test/` with 0-based `categories` `[0, 1, 2]`). Verified `pytest ml/tests/test_unit2_pipeline.py` -> **`10 passed`**.
+  - **Colab Pro runtime picker check (`ego-browser`):** Confirmed `d13e14f15@gmail.com` has G4, A100, L4, T4, v6e-1, and v5e-1 selectable in the web UI (only H100 disabled); CLI HTTP 503 on G4/A100/L4 was transient capacity. HF manual gates (`sam3`, `sam3.1`, `dinov3`) still HTTP 403.
+  - **De-bias pilot relabel audit (`329` biased IDs on T4, `0.22 CU`, `parse_rate=1.000` at `1.03 img/s`):** `232/329` images changed labels; `female_modest` dropped **`477 -> 185`** (**`236` flipped to `female_non_modest`**, **`52` to `other`**, `6` to `male`), `abaya_000143` fixed to `female_non_modest`, `coco_p_val_000724` boxes 2–3 fixed. One 150×150px headless neck-stump collage (`abaya_000042`) remained `female_modest` and was corrected via `data/unit2_pilot/audit_manual_fixes.jsonl`.
+  - **Checkpointed expansion shard on Tesla T4 (`unit2scale`, `2h01m`, `2.62 CU`, stopped immediately):** Built **`2,500`** unique new images (`excluded_hashes=1732`, `hijab_abaya=800/800`, `coco_people=600`, `coco_bg_neg=100`, `south_asian=350`, `anime=350`, `portraits_hardneg=300`), extracted `IDEA-Research/grounding-dino-base` + `facebook/sam2.1-hiera-large` masks (checkpointed locally before Stage 3), labeled **`2,428/2,428`** via `Qwen/Qwen3-VL-4B-Instruct` (`vLLM`, FP16, eager, `parse_rate=1.000`, `0.93 img/s`, `773` `other` dropped).
+  - **Merged Unit 3-ready Dataset (`I:\Development\GazeWard\data\unit2_dataset\`, `missing_images_skipped=0`, `deduped_skipped=5`):**
+    - **`4,227` unique images / `7,053` foreground annotations** (`1,225` `other` dropped, `503` zero-fg background images, **`186` `long_hair_male`**).
+    - Stratified Roboflow COCO splits (`rfdetr_coco/{train,valid,test}/_annotations.coco.json` + hardlinked images, 0-based categories `0: female_non_modest`, `1: female_modest`, `2: male`): **`train`: `3,594` imgs / `6,008` anns** (`FNM=2,562`, `FM=1,036`, `M=2,410`); **`valid`: `420` imgs / `652` anns** (`FNM=280`, `FM=131`, `M=241`); **`test`: `213` imgs / `393` anns** (`FNM=180`, `FM=48`, `M=165`).
+    - Total classes: `female_non_modest = 3,022`, `male = 2,816`, `female_modest = 1,215`.
+    - Per-bucket foreground breakdown (`merged_labels.parquet`): `hijab_abaya` (`FM=1,176`, `FNM=219`, `M=128`), `coco_people` (`M=1,823`, `FNM=1,155`, `FM=18`), `anime` (`FNM=734`, `M=335`, `FM=1`), `portraits_hardneg` (`M=527`, `FNM=315`, `FM=17`), `south_asian` (`FNM=598`, `FM=3`), `coco_bg_neg` (`M=3`, `FNM=1`).
+  - **Visual audit & Drive upload (`ego-browser`, tab `p10` kept open):** `unit2_final_audit.html` loaded **`96/96` images (`0` broken)** with round-robin interleaved buckets on `All`; all 6 filter screenshots verified crisp masks and clean class balance (3 remaining dual-box saree `FM` items noted for future Unit 7 cleanup: `sa_000308`, `sa_000162`, `sa_000833`). Uploaded `train_annotations.coco.json`, `valid_annotations.coco.json`, `test_annotations.coco.json`, `merged_labels.parquet`, `unit2_final_stats.json`, and `unit2_final_audit.html` to `d13e14f15@gmail.com` Drive `GazeWard/data/splits/` (`https://drive.google.com/drive/u/6/folders/1lko_IghwUcV_VsWk8pseVxpjFD-Eel95`).
 
 ## In progress
 
-- Finishing Unit 2 pilot auto-commit on `main` and handing back for Unit 2 scale-up / Unit 3 / Unit 4 sequencing decision.
+- Handing back to planning model to start **Unit 3** (`WardDet` student training & ONNX export).
 
 ## Next up
 
-1. **Unit 1 (Wave 1, Day 1 — Dec 24, remaining).** Run the Colab Day-1 `RF-DETR-Seg` / `DINOv3 ConvNeXt-T` ONNX export + ORT CPU parity smoke test before burning A100/G4 units. Rename local workspace folder from `GardWard` to `GazeWard` between sessions.
-2. **Unit 2 (Wave 1, Days 2 to 3).** Run `SAM 3.1` + `Qwen3.5-27B` 2-tier (`Strict` / `Standard`) pseudo-labeling pipeline on Colab G4/A100 (15k to 30k diverse frames) and save clean splits to Drive.
-3. **Unit 3 (Wave 1, Days 4 to 6).** Train `WardDet` (~45M to 65M) + lightweight re-ID tracker head, export FP16/INT8 `.onnx` + `manifest.json`, and verify CPU vs DirectML IoU parity.
-4. **Unit 4 (Wave 2, Week 1).** Install LLVM Clang + MSVC Build Tools (with Windows SDK) for native `blood build`, then build `ffi/ort_shim` (C11 ONNX Runtime wrapper) and `desktop/` Blood core daemon (policy engine, tracker hysteresis, JSON config, localhost WebSocket server).
-5. **Unit 5 (Wave 2, Week 1).** Build `extension/` thin MV3 browser extension (fail-closed CSS pre-blur, DOM Gaussian mask lock, minimal popup, Flag Miss capture).
-6. **Unit 6 (Wave 2, Week 2).** Build `desktop/` dual-mode `pkg/ui` (Normal view + Diagnostics drawer/tab with live telemetry and missed-frame review queue) and `ffi/win32_overlay` (DXGI Desktop Duplication + Direct2D `WDA_EXCLUDEFROMCAPTURE` overlay).
-7. **Unit 7 (Wave 2, Final).** Mine flagged failures from real Edge/VLC usage, run Wave 2 Colab hard-negative retraining for `WardDet` v2.1, and verify all v1 success criteria.
+1. **Unit 3 (Next).** Train `RFDETRSegSmall` (384×384) / `RFDETRSegNano` (312×312) + `DINOv3 ConvNeXt-T` tracker on Colab using the Unit 2 Roboflow COCO splits (`4,227` images), export FP32 `.onnx` + `manifest.json`, and verify real-image DirectML (RX 5500 XT) vs ORT CPU IoU parity.
+2. **Unit 4.** Install LLVM Clang + MSVC Build Tools (with Windows SDK) under `I:\Development\GazeWard\data\toolchains\` for native `blood build`, then build `ffi/ort_shim` (C11 ONNX Runtime wrapper) and `desktop/` Blood core daemon (policy engine, tracker hysteresis, JSON config, localhost WebSocket server).
+3. **Unit 5.** Build `extension/` thin MV3 browser extension (fail-closed CSS pre-blur, DOM Gaussian mask lock, minimal popup, Flag Miss capture).
+4. **Unit 6.** Build `desktop/` dual-mode `pkg/ui` (Normal view + Diagnostics drawer/tab with live telemetry and missed-frame review queue) and `ffi/win32_overlay` (DXGI Desktop Duplication + Direct2D `WDA_EXCLUDEFROMCAPTURE` overlay).
+5. **Unit 7.** Mine flagged failures from real Edge/VLC usage (plus the 3 dual-box saree `FM` items), run Wave 2 Colab hard-negative retraining for `WardDet` v2.1, and verify all v1 success criteria.
 
 ## Open questions
 

@@ -572,7 +572,24 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--out-dir", type=Path, required=True)
     p.add_argument("--target-total", type=int, default=3000)
     p.add_argument("--seed", type=int, default=SEED)
+    p.add_argument("--exclude-hashes-file", type=Path, default=None)
+    p.add_argument("--custom-quotas", type=str, default=None, help="JSON object overriding per-bucket quotas")
     return p.parse_args()
+
+
+def _resolve_quotas(target_total: int, custom_quotas: str | None) -> dict[str, int]:
+    base = compute_quotas(target_total)
+    if not custom_quotas:
+        return base
+    parsed = json.loads(custom_quotas)
+    if not isinstance(parsed, dict):
+        raise ValueError("--custom-quotas must be a JSON object")
+    out = {k: 0 for k in base}
+    for k, v in parsed.items():
+        if k not in out:
+            raise ValueError(f"Unknown bucket in --custom-quotas: {k}")
+        out[k] = max(0, int(v))
+    return out
 
 
 def main() -> int:
@@ -582,9 +599,20 @@ def main() -> int:
     images_dir.mkdir(parents=True, exist_ok=True)
     manifest_path = args.out_dir / "pilot_manifest.jsonl"
 
-    quotas = compute_quotas(args.target_total)
+    quotas = _resolve_quotas(args.target_total, args.custom_quotas)
     rows, seen_hashes, counts = load_existing_manifest(manifest_path)
-    print(f"[build_pilot] target_total={args.target_total} quotas={quotas} existing={len(rows)}", flush=True)
+    excluded_loaded = 0
+    if args.exclude_hashes_file and args.exclude_hashes_file.exists():
+        for ln in args.exclude_hashes_file.read_text(encoding="utf-8").splitlines():
+            h = ln.strip()
+            if h and h not in seen_hashes:
+                seen_hashes.add(h)
+                excluded_loaded += 1
+    print(
+        f"[build_pilot] target_total={sum(quotas.values())} quotas={quotas} "
+        f"existing={len(rows)} excluded_hashes={excluded_loaded}",
+        flush=True,
+    )
 
     with manifest_path.open("a", encoding="utf-8") as fp:
         collect_coco(quotas["coco_people"], quotas["coco_bg_neg"], images_dir, fp, rows, seen_hashes, counts)

@@ -92,19 +92,23 @@ def render_som_image(image_pil: Image.Image, instances: list[dict[str, Any]], ma
     return img
 
 
-def build_rubric_prompt(num_instances: int, bucket: str) -> str:
+def build_rubric_prompt(num_instances: int, bucket: str = "") -> str:
+    del bucket  # Intentionally unused: source names bias VLM predictions on edge cases.
     ids_str = ", ".join(str(i) for i in range(1, num_instances + 1))
     return (
-        f"You are labeling {num_instances} numbered person/character bounding boxes [{ids_str}] "
-        f"in this image (source hint: {bucket}).\n"
-        "Classify EACH numbered box strictly using this rubric:\n"
-        '- "female_non_modest": ANY female person (real photo or anime/stylized) with uncovered hair/head, '
-        "bare arms/shoulders/legs, OR tight/form-fitting/revealing clothing.\n"
-        '- "female_modest": female person (real or anime/stylized) wearing modest/hijab/abaya/niqab/'
-        "loose-covered attire where hair/head, arms, and legs are all loosely covered.\n"
+        f"You are labeling {num_instances} numbered bounding boxes [{ids_str}] in this image.\n"
+        "Judge strictly from what is visually inside each box. Classify EACH numbered box using this rubric:\n"
+        '- "female_non_modest": ANY female person (real photo or anime/stylized) with ANY visible or uncovered '
+        "head hair (even if wearing an abaya, robe, coat, or loose dress), bare arms/shoulders/legs, "
+        "OR tight/form-fitting/revealing clothing. NEVER label uncovered hair as female_modest.\n"
+        '- "female_modest": female person (real or anime/stylized) ONLY when head/hair is fully covered '
+        "(e.g., hijab, niqab, headscarf, or hood hiding hair) AND arms and legs are loosely covered.\n"
         '- "male": ANY male person (real or anime/stylized), including men with long hair '
         "(set long_hair_male=true if a male has long/shoulder-length hair).\n"
-        '- "other": mannequin, statue, doll, background object, or false positive with no actual person.\n\n'
+        '- "other": flat garment photo, dress on a hanger or mannequin, headless torso or neck stump, '
+        "garment-only product collage or cutout with no living human wearing it, statue, doll, background object, "
+        "or false positive with no actual person. A living human person must be present for female_non_modest, "
+        "female_modest, or male.\n\n"
         "Respond with ONLY a compact single-line JSON array (no newlines, no indentation, no prose, no markdown fences), one object per ID:\n"
         '[{"id":1,"label":"female_non_modest","style":"real","long_hair_male":false,"confidence":0.95}]'
     )
@@ -422,21 +426,25 @@ def build_audit_gallery(
     manifest_rows: list[dict[str, Any]],
     mask_map: dict[str, dict[str, Any]],
     label_map: dict[str, list[dict[str, Any]]],
-    images_dir: Path,
+    images_dir: Path | dict[str, Path],
     out_dir: Path,
     stats: dict[str, Any],
     *,
     per_bucket: int = 16,
+    max_cards: int = 96,
     seed: int = 42,
+    title: str = "GazeWard Unit 2 Pilot — Pseudo-Label Visual Audit",
+    out_filename: str = "unit2_pilot_audit.html",
 ) -> Path:
     rng = random.Random(seed)
     by_bucket: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in manifest_rows:
-        if (images_dir / row["file_name"]).exists():
+        img_path = images_dir[row["image_id"]] if isinstance(images_dir, dict) else (images_dir / row["file_name"])
+        if img_path.exists():
             by_bucket[row["bucket"]].append(row)
 
-    selected: list[dict[str, Any]] = []
-    for bucket, group in sorted(by_bucket.items()):
+    bucket_pools: list[list[dict[str, Any]]] = []
+    for _bucket, group in sorted(by_bucket.items()):
         # Prioritize long_hair_male and female_modest examples so edge cases show up in audit
         prioritized = sorted(
             group,
@@ -449,18 +457,31 @@ def build_audit_gallery(
                 rng.random(),
             ),
         )
-        selected.extend(prioritized[:per_bucket])
+        bucket_pools.append(prioritized[:per_bucket])
+
+    # Interleave round-robin across buckets so the default "All" view shows every bucket immediately.
+    selected: list[dict[str, Any]] = []
+    max_len = max((len(p) for p in bucket_pools), default=0)
+    for i in range(max_len):
+        for pool in bucket_pools:
+            if i < len(pool):
+                selected.append(pool[i])
+                if len(selected) >= max_cards:
+                    break
+        if len(selected) >= max_cards:
+            break
 
     samples_dir = out_dir / "audit_samples"
     samples_dir.mkdir(parents=True, exist_ok=True)
     cards_html: list[str] = []
-    for row in selected[:96]:
+    for row in selected:
         image_id = row["image_id"]
         mrec = mask_map.get(image_id, {"instances": []})
         lbl_list = label_map.get(image_id, [])
         lbl_by_id = {int(x["id"]): x for x in lbl_list}
+        img_path = images_dir[image_id] if isinstance(images_dir, dict) else (images_dir / row["file_name"])
         dst = samples_dir / f"{image_id}.jpg"
-        tags = _render_audit_card(images_dir / row["file_name"], mrec.get("instances", []), lbl_by_id, dst)
+        tags = _render_audit_card(img_path, mrec.get("instances", []), lbl_by_id, dst)
         tag_attr = " ".join(tags)
         badges = "".join(
             f"<span class='tag t-{html.escape(t)}'>{html.escape(t)}</span>" for t in tags
@@ -479,7 +500,7 @@ def build_audit_gallery(
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>GazeWard Unit 2 Pilot — Pseudo-Label Visual Audit</title>
+<title>{html.escape(title)}</title>
 <style>
   :root {{
     --gw-bg:#121417; --gw-surface:#1B1F24; --gw-surface-alt:#232931;
@@ -515,7 +536,7 @@ def build_audit_gallery(
 </head>
 <body>
 <div class="wrap">
-  <h1>GazeWard Unit 2 Pilot — Pseudo-Label Visual Audit</h1>
+  <h1>{html.escape(title)}</h1>
   <div class="subhead">Mask teacher: <span class="mono">{html.escape(str(stats.get("mask_teacher")))}</span> &middot; Label teacher: <span class="mono">{html.escape(str(stats.get("label_teacher")))}</span> &middot; Legend: <span style="color:var(--gw-error)">FNM=female_non_modest</span>, <span style="color:var(--gw-warn)">FM=female_modest</span>, <span style="color:var(--gw-accent)">M=male</span>, <span style="color:var(--gw-success)">M-LH=long_hair_male</span></div>
   <div class="stats">
     <div class="stat"><div class="stat-k">Total Images</div><div class="stat-v">{stats.get("total_images", 0)}</div></div>
@@ -564,9 +585,31 @@ for (const btn of pills) {{
 </body>
 </html>
 """
-    audit_path = out_dir / "unit2_pilot_audit.html"
+    audit_path = out_dir / out_filename
     audit_path.write_text(html_doc, encoding="utf-8")
     return audit_path
+
+
+def load_latest_labels(labels_path: Path) -> dict[str, list[dict[str, Any]]]:
+    """Load qwen_labels.jsonl keeping the latest valid record per image_id."""
+    existing: dict[str, list[dict[str, Any]]] = {}
+    if labels_path.exists():
+        for ln in labels_path.read_text(encoding="utf-8").splitlines():
+            if not ln.strip():
+                continue
+            try:
+                rec = json.loads(ln)
+            except Exception:
+                continue
+            if "image_id" in rec and isinstance(rec.get("labels"), list):
+                existing[rec["image_id"]] = rec["labels"]
+    return existing
+
+
+def load_relabel_ids(path: Path | None) -> set[str]:
+    if not path or not path.exists():
+        return set()
+    return {ln.strip() for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()}
 
 
 def run_vllm_labeling(
@@ -581,21 +624,18 @@ def run_vllm_labeling(
     dtype: str = "auto",
     enforce_eager: bool = False,
     limit_pending: int = 0,
+    relabel_ids: set[str] | None = None,
 ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, Any]]:
     import torch
     from transformers import AutoProcessor
     from vllm import LLM, SamplingParams
 
-    existing: dict[str, list[dict[str, Any]]] = {}
-    if labels_path.exists():
-        for ln in labels_path.read_text(encoding="utf-8").splitlines():
-            if ln.strip():
-                rec = json.loads(ln)
-                existing[rec["image_id"]] = rec["labels"]
-
+    existing = load_latest_labels(labels_path)
+    force_ids = relabel_ids or set()
     pending = [
         r for r in manifest_rows
-        if r["image_id"] not in existing and len(mask_map.get(r["image_id"], {}).get("instances", [])) > 0
+        if (r["image_id"] not in existing or r["image_id"] in force_ids)
+        and len(mask_map.get(r["image_id"], {}).get("instances", [])) > 0
     ]
     if limit_pending > 0:
         pending = pending[:limit_pending]
@@ -701,20 +741,17 @@ def run_transformers_4bit_labeling(
     batch_size: int,
     dtype: str = "auto",
     limit_pending: int = 0,
+    relabel_ids: set[str] | None = None,
 ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, Any]]:
     import torch
     from transformers import AutoModelForImageTextToText, AutoProcessor, BitsAndBytesConfig
 
-    existing: dict[str, list[dict[str, Any]]] = {}
-    if labels_path.exists():
-        for ln in labels_path.read_text(encoding="utf-8").splitlines():
-            if ln.strip():
-                rec = json.loads(ln)
-                existing[rec["image_id"]] = rec["labels"]
-
+    existing = load_latest_labels(labels_path)
+    force_ids = relabel_ids or set()
     pending = [
         r for r in manifest_rows
-        if r["image_id"] not in existing and len(mask_map.get(r["image_id"], {}).get("instances", [])) > 0
+        if (r["image_id"] not in existing or r["image_id"] in force_ids)
+        and len(mask_map.get(r["image_id"], {}).get("instances", [])) > 0
     ]
     if limit_pending > 0:
         pending = pending[:limit_pending]
@@ -830,6 +867,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--limit-pending", type=int, default=0)
     p.add_argument("--skip-vllm", action="store_true")
     p.add_argument("--labels-jsonl", type=Path, default=None)
+    p.add_argument("--relabel-ids-file", type=Path, default=None)
     p.add_argument("--per-bucket-audit", type=int, default=16)
     return p.parse_args()
 
@@ -851,14 +889,12 @@ def main() -> int:
     teacher_used = json.loads(meta_path.read_text(encoding="utf-8")).get("teacher_used", "unknown") if meta_path.exists() else "unknown"
     images_dir = args.work_dir / "images"
     labels_path = args.labels_jsonl or (args.work_dir / "qwen_labels.jsonl")
+    relabel_ids = load_relabel_ids(args.relabel_ids_file)
+    if relabel_ids:
+        print(f"[label_qwen] forcing relabel for {len(relabel_ids)} ids from {args.relabel_ids_file}", flush=True)
 
     if args.skip_vllm:
-        label_map: dict[str, list[dict[str, Any]]] = {}
-        if labels_path.exists():
-            for ln in labels_path.read_text(encoding="utf-8").splitlines():
-                if ln.strip():
-                    rec = json.loads(ln)
-                    label_map[rec["image_id"]] = rec["labels"]
+        label_map = load_latest_labels(labels_path)
         parse_info = {"parse_ok": len(label_map), "parse_total": len(label_map), "parse_rate": 1.0}
     elif args.backend == "transformers-4bit":
         label_map, parse_info = run_transformers_4bit_labeling(
@@ -870,6 +906,7 @@ def main() -> int:
             batch_size=args.batch_size,
             dtype=args.dtype,
             limit_pending=args.limit_pending,
+            relabel_ids=relabel_ids,
         )
     else:
         label_map, parse_info = run_vllm_labeling(
@@ -883,6 +920,7 @@ def main() -> int:
             dtype=args.dtype,
             enforce_eager=args.enforce_eager,
             limit_pending=args.limit_pending,
+            relabel_ids=relabel_ids,
         )
 
     stats = export_coco_and_parquet(

@@ -17,6 +17,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 import unit2_build_pilot as build_pilot  # noqa: E402
 import unit2_extract_masks as extract_masks  # noqa: E402
 import unit2_label_qwen as label_qwen  # noqa: E402
+import unit2_merge_splits as merge_splits  # noqa: E402
 
 
 def test_compute_quotas_smoke_and_pilot() -> None:
@@ -185,3 +186,115 @@ def test_export_coco_parquet_and_audit_gallery(tmp_path: Path) -> None:
     assert "female_modest" in html_text
     assert "long_hair_male" in html_text
     assert len(list((tmp_path / "audit_samples").glob("*.jpg"))) == 5
+
+
+def test_rubric_prompt_has_no_source_hint_and_explicit_rules() -> None:
+    prompt = label_qwen.build_rubric_prompt(2, "hijab_abaya")
+    assert "hijab_abaya" not in prompt
+    assert "source hint" not in prompt.lower()
+    assert "uncovered" in prompt.lower() and "hair" in prompt.lower()
+    assert "hanger" in prompt.lower() or "mannequin" in prompt.lower()
+    assert "headless torso" in prompt.lower()
+    assert "product collage" in prompt.lower() and "cutout" in prompt.lower()
+
+
+def test_audit_gallery_interleaves_buckets_round_robin(tmp_path: Path) -> None:
+    images_dir = tmp_path / "images"
+    images_dir.mkdir()
+    manifest_rows = []
+    mask_map = {}
+    label_map = {}
+    for bucket in ("anime", "coco_people", "hijab_abaya"):
+        for idx in range(3):
+            iid = f"{bucket}_{idx}"
+            fname = f"{iid}.jpg"
+            Image.new("RGB", (64, 64), (50, 80, 110)).save(images_dir / fname)
+            manifest_rows.append(
+                {"image_id": iid, "file_name": fname, "bucket": bucket, "sub_source": "t", "width": 64, "height": 64, "sha256": iid}
+            )
+            mask_map[iid] = {"width": 64, "height": 64, "instances": []}
+            label_map[iid] = []
+    stats = {"class_counts": {}, "mask_teacher": "t", "label_teacher": "t", "total_images": 9}
+    audit = label_qwen.build_audit_gallery(manifest_rows, mask_map, label_map, images_dir, tmp_path, stats, per_bucket=3)
+    text = audit.read_text(encoding="utf-8")
+    import re
+
+    buckets_order = re.findall(r"data-bucket='([^']+)'", text)
+    assert buckets_order[:3] == ["anime", "coco_people", "hijab_abaya"]
+
+
+def test_merge_splits_dedupes_and_writes_rfdetr_coco(tmp_path: Path) -> None:
+    d1 = tmp_path / "shard1"
+    d2 = tmp_path / "shard2"
+    out = tmp_path / "merged"
+
+    def _make_shard(root: Path, items: list[tuple[str, str, str, str]]) -> None:
+        (root / "images").mkdir(parents=True)
+        manifest, masks, labels = [], [], []
+        for idx, (iid, sha, bucket, lbl) in enumerate(items):
+            fname = f"{iid}.jpg"
+            Image.new("RGB", (160, 120), (idx * 10 % 255, 90, 140)).save(root / "images" / fname)
+            manifest.append(
+                {"image_id": iid, "file_name": fname, "bucket": bucket, "sub_source": "u", "width": 160, "height": 120, "sha256": sha}
+            )
+            if lbl == "bg":
+                masks.append({"image_id": iid, "width": 160, "height": 120, "instances": []})
+                labels.append({"image_id": iid, "labels": []})
+            else:
+                masks.append(
+                    {
+                        "image_id": iid,
+                        "width": 160,
+                        "height": 120,
+                        "instances": [
+                            {
+                                "id": 1,
+                                "bbox": [10.0, 10.0, 50.0, 60.0],
+                                "segmentation": [[10.0, 10.0, 60.0, 10.0, 60.0, 70.0, 10.0, 70.0]],
+                                "area": 3000.0,
+                                "score": 0.9,
+                            }
+                        ],
+                    }
+                )
+                labels.append({"image_id": iid, "labels": [{"id": 1, "label": lbl, "style": "real", "long_hair_male": False, "confidence": 0.95}]})
+        (root / "pilot_manifest.jsonl").write_text("\n".join(json.dumps(x) for x in manifest), encoding="utf-8")
+        (root / "masks.jsonl").write_text("\n".join(json.dumps(x) for x in masks), encoding="utf-8")
+        (root / "qwen_labels.jsonl").write_text("\n".join(json.dumps(x) for x in labels), encoding="utf-8")
+
+    s1_items = [(f"p_{i}", f"sha_{i}", "hijab_abaya", "female_modest") for i in range(10)]
+    # First item in s2 duplicates sha_0 from s1; second overrides none; rest unique.
+    s2_items = [("dup_0", "sha_0", "hijab_abaya", "male")] + [
+        (f"e_{i}", f"esha_{i}", "coco_people", "female_non_modest" if i % 2 == 0 else "male") for i in range(10)
+    ] + [("bg_0", "bsha_0", "coco_bg_neg", "bg")]
+    _make_shard(d1, s1_items)
+    _make_shard(d2, s2_items)
+
+    # Override p_0 to verify latest-record override works.
+    override = tmp_path / "override.jsonl"
+    override.write_text(
+        json.dumps({"image_id": "p_0", "labels": [{"id": 1, "label": "female_non_modest", "style": "real", "long_hair_male": False, "confidence": 0.99}]}),
+        encoding="utf-8",
+    )
+    stats = merge_splits.merge_labeled_dirs([d1, d2], out, label_overrides=[override])
+    assert stats["total_images"] == 21
+    assert stats["deduped_skipped"] == 1
+    assert stats["background_images_zero_fg"] == 1
+    assert stats["train_images"] + stats["valid_images"] + stats["test_images"] == 21
+    assert stats["test_images"] >= 1 and stats["valid_images"] >= 1
+    assert stats["class_counts"]["female_modest"] == 9
+    assert stats["class_counts"]["female_non_modest"] == 6
+    assert stats["class_counts"]["male"] == 5
+
+    for split in ("train", "valid", "test"):
+        sdir = out / "rfdetr_coco" / split
+        ann_path = sdir / "_annotations.coco.json"
+        assert ann_path.exists()
+        data = json.loads(ann_path.read_text(encoding="utf-8"))
+        assert [c["id"] for c in data["categories"]] == [0, 1, 2]
+        assert [c["name"] for c in data["categories"]] == ["female_non_modest", "female_modest", "male"]
+        for img in data["images"]:
+            assert (sdir / img["file_name"]).exists()
+
+    assert (out / "merged_labels.parquet").exists()
+    assert (out / "unit2_final_audit.html").exists()
