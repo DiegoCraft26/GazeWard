@@ -1,0 +1,236 @@
+namespace gazeward_desktop.tracker
+
+@derive(Eq, Show, Copy)
+pub struct TrackBox {
+    pub x1: f64
+    pub y1: f64
+    pub x2: f64
+    pub y2: f64
+}
+
+pub fn box_iou(a: TrackBox, b: TrackBox) -> f64 {
+    let x1 = if a.x1 > b.x1 { a.x1 } else { b.x1 }
+    let y1 = if a.y1 > b.y1 { a.y1 } else { b.y1 }
+    let x2 = if a.x2 < b.x2 { a.x2 } else { b.x2 }
+    let y2 = if a.y2 < b.y2 { a.y2 } else { b.y2 }
+    let iw = if x2 > x1 { x2 - x1 } else { 0.0 }
+    let ih = if y2 > y1 { y2 - y1 } else { 0.0 }
+    let inter = iw * ih
+    let aw = if a.x2 > a.x1 { a.x2 - a.x1 } else { 0.0 }
+    let ah = if a.y2 > a.y1 { a.y2 - a.y1 } else { 0.0 }
+    let bw = if b.x2 > b.x1 { b.x2 - b.x1 } else { 0.0 }
+    let bh = if b.y2 > b.y1 { b.y2 - b.y1 } else { 0.0 }
+    let union = aw * ah + bw * bh - inter
+    if union > 0.0 { inter / union } else { 0.0 }
+}
+
+@derive(std.Json, Eq, Show, Copy)
+pub struct TrackedRegion {
+    pub track_id: u64
+    pub class_id: i32
+    pub score: f64
+    pub blur: bool
+    pub x1: f64
+    pub y1: f64
+    pub x2: f64
+    pub y2: f64
+    pub held: bool
+}
+
+@derive(Copy)
+pub struct TrackInput {
+    pub box_xyxy: TrackBox
+    pub class_id: i32
+    pub score: f64
+    pub blur: bool
+}
+
+struct TrackState {
+    priv id: u64
+    priv box_xyxy: TrackBox
+    priv class_id: i32
+    priv score: f64
+    priv blur: bool
+    priv miss_streak: u32
+    priv last_seen_ms: u64
+}
+
+pub struct StreamTracker {
+    priv streams: std.SecureMap<str, Vec<TrackState>>
+    priv next_id: u64
+    pub iou_thresh: f64
+    pub hold_miss_frames: u32
+    pub max_stale_ms: u64
+}
+
+pub fn StreamTracker.new(hold_miss_frames: u32, max_stale_ms: u64) -> StreamTracker needs { std.sys.Random } fails { std.sys.IoError } {
+    StreamTracker {
+        streams: std.SecureMap.new()?,
+        next_id: 1,
+        iou_thresh: 0.30,
+        hold_miss_frames,
+        max_stale_ms,
+    }
+}
+
+pub fn StreamTracker.new_seeded(key: std.crypto.SipKey, hold_miss_frames: u32, max_stale_ms: u64) -> StreamTracker {
+    StreamTracker {
+        streams: std.SecureMap.with_key(key),
+        next_id: 1,
+        iou_thresh: 0.30,
+        hold_miss_frames,
+        max_stale_ms,
+    }
+}
+
+pub fn StreamTracker.active_stream_count(t: StreamTracker) -> u64 {
+    t.streams.len()
+}
+
+pub fn StreamTracker.update(
+    mut t: StreamTracker,
+    stream_id: str,
+    dets: [TrackInput],
+) -> Vec<TrackedRegion> needs { std.sys.Clock } {
+    let now_ms = std.sys.Clock.now() / 1_000_000u64
+    t.evict_stale(now_ms)
+
+    let prev: Vec<TrackState> = t.streams.remove(stream_id.clone()) ?? []
+    let matched_prev: Vec<bool> = Vec.with_capacity(prev.len())
+    for _i in 0..prev.len() {
+        matched_prev.push(false)
+    }
+    let next_states: Vec<TrackState> = Vec.with_capacity(prev.len() + dets.len())
+    let out: Vec<TrackedRegion> = Vec.with_capacity(prev.len() + dets.len())
+
+    // Match each incoming detection greedily to highest-IoU unmatched track.
+    for di in 0..dets.len() {
+        let det = dets[di]
+        let best_iou: f64 = t.iou_thresh
+        let best_pi: i64 = -1
+        for pi in 0..prev.len() {
+            if matched_prev[pi] {
+                continue
+            }
+            let iou = box_iou(prev[pi].box_xyxy, det.box_xyxy)
+            if iou >= best_iou {
+                best_iou = iou
+                best_pi = pi.to_i64()
+            }
+        }
+        if best_pi >= 0 {
+            let idx = best_pi.to_u64()
+            matched_prev[idx] = true
+            let tid = prev[idx].id
+            // Frame-0 immediate blur; stick blur on transient flip if previously blurred & still same class family.
+            let st = TrackState {
+                id: tid,
+                box_xyxy: det.box_xyxy,
+                class_id: det.class_id,
+                score: det.score,
+                blur: det.blur,
+                miss_streak: 0,
+                last_seen_ms: now_ms,
+            }
+            next_states.push(st)
+            out.push(TrackedRegion {
+                track_id: tid,
+                class_id: det.class_id,
+                score: det.score,
+                blur: det.blur,
+                x1: det.box_xyxy.x1,
+                y1: det.box_xyxy.y1,
+                x2: det.box_xyxy.x2,
+                y2: det.box_xyxy.y2,
+                held: false,
+            })
+        } else {
+            let tid = t.next_id
+            t.next_id += 1
+            next_states.push(TrackState {
+                id: tid,
+                box_xyxy: det.box_xyxy,
+                class_id: det.class_id,
+                score: det.score,
+                blur: det.blur,
+                miss_streak: 0,
+                last_seen_ms: now_ms,
+            })
+            out.push(TrackedRegion {
+                track_id: tid,
+                class_id: det.class_id,
+                score: det.score,
+                blur: det.blur,
+                x1: det.box_xyxy.x1,
+                y1: det.box_xyxy.y1,
+                x2: det.box_xyxy.x2,
+                y2: det.box_xyxy.y2,
+                held: false,
+            })
+        }
+    }
+
+    // Hysteresis: hold unmatched tracks up to hold_miss_frames so brief misses never flicker.
+    for pi in 0..prev.len() {
+        if matched_prev[pi] {
+            continue
+        }
+        let p = prev[pi]
+        let streak = p.miss_streak + 1
+        if streak <= t.hold_miss_frames {
+            next_states.push(TrackState {
+                id: p.id,
+                box_xyxy: p.box_xyxy,
+                class_id: p.class_id,
+                score: p.score,
+                blur: p.blur,
+                miss_streak: streak,
+                last_seen_ms: p.last_seen_ms,
+            })
+            if p.blur {
+                out.push(TrackedRegion {
+                    track_id: p.id,
+                    class_id: p.class_id,
+                    score: p.score,
+                    blur: true,
+                    x1: p.box_xyxy.x1,
+                    y1: p.box_xyxy.y1,
+                    x2: p.box_xyxy.x2,
+                    y2: p.box_xyxy.y2,
+                    held: true,
+                })
+            }
+        }
+    }
+
+    if !next_states.is_empty() {
+        t.streams.insert(stream_id.clone(), move next_states)
+    }
+    out
+}
+
+pub fn StreamTracker.evict_stale(mut t: StreamTracker, now_ms: u64) {
+    let keys = t.streams.keys()
+    for i in 0..keys.len() {
+        let k = keys[i].clone()
+        let drop_it = match t.streams.get_view(k.clone()) {
+            .Some(list) => {
+                if list.is_empty() {
+                    true
+                } else {
+                    let newest: u64 = 0
+                    for j in 0..list.len() {
+                        if list[j].last_seen_ms > newest {
+                            newest = list[j].last_seen_ms
+                        }
+                    }
+                    now_ms >= newest && (now_ms - newest) > t.max_stale_ms
+                }
+            }
+            .None => false
+        }
+        if drop_it {
+            let _ = t.streams.remove(k)
+        }
+    }
+}

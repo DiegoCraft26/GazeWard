@@ -1,0 +1,37 @@
+namespace gazeward_desktop.config
+
+test "config atomic round-trip and corrupt file rejection" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let cfg = load_or_init("data")?
+        assert cfg.schema_version == 1
+        assert cfg.mode == .Standard
+        assert cfg.ws_port == 17845
+
+        let updated = Config { mode: .Strict, paused: true, ..cfg }
+        save_atomic("data", updated)?
+
+        let reloaded = load_or_init("data")?
+        assert reloaded.mode == .Strict
+        assert reloaded.paused
+
+        let tok1 = load_or_create_token("data")?
+        let tok2 = load_or_create_token("data")?
+        assert tok1.len() >= 32
+        assert tok1 == tok2
+
+        // Corrupt JSON must fail explicitly instead of silently wiping rules.
+        std.sys.Fs.write_atomic("data/config.json", "{not-json")?
+        let bad_ok = try {
+            let _ = load_or_init("data")?
+            false
+        } catch {
+            ConfigError.MalformedJson { .. } => true
+            ConfigError.Io { .. } => false
+        }
+        assert bad_ok
+
+        let rid = save_review_item("data", "tab1:img0", "example.com", .Strict, "slipped through", [], 123456)?
+        assert rid == "miss_123456"
+        assert std.sys.Fs.exists("data/review_queue/miss_123456.json")?
+    }
+}

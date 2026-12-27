@@ -1,0 +1,424 @@
+namespace gazeward_desktop.ws_server
+
+pub struct DaemonState {
+    pub cfg: gazeward_desktop.config.Config
+    pub rules: gazeward_desktop.policy.SiteRules
+    pub tracker: gazeward_desktop.tracker.StreamTracker
+    pub ort_handle: u64
+    pub active_ep: str
+    pub token: str
+    pub data_dir: str
+    pub frames_inferred: u64
+    pub allow_origins: Vec<str>
+}
+
+pub fn active_ep_name(code: i32) -> str {
+    if code == 1 { "directml" } else { "cpu" }
+}
+
+fn send_all(fd: std.os.Fd, data: [u8]) needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.send(fd, data)?
+}
+
+fn try_send(fd: std.os.Fd, data: [u8]) -> bool needs { std.sys.Net } {
+    try {
+        std.sys.Net.send(fd, data)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+fn send_http_err(fd: std.os.Fd, status: u16, reason: str) needs { std.sys.Net } {
+    let body = "$reason\n"
+    let resp = "HTTP/1.1 $status $reason\r\nContent-Type: text/plain\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body"
+    let _ = try_send(fd, resp)
+}
+
+fn send_http_health(fd: std.os.Fd, state: DaemonState) needs { std.sys.Net } {
+    let body = std.json.encode<gazeward_desktop.protocol.StatusResp>(gazeward_desktop.protocol.StatusResp {
+        v: 1,
+        r#type: "status",
+        id: "health",
+        mode: state.cfg.mode,
+        paused: state.cfg.paused,
+        active_ep: state.active_ep.clone(),
+        frames_inferred: state.frames_inferred,
+        active_streams: state.tracker.active_stream_count(),
+        score_threshold: state.cfg.score_threshold,
+    })
+    let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body"
+    let _ = try_send(fd, resp)
+}
+
+fn send_ws_text(fd: std.os.Fd, text: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let frame = gazeward_desktop.protocol.encode_server_frame(gazeward_desktop.protocol.WS_OP_TEXT, text)
+    send_all(fd, frame.view_of())?
+}
+
+fn try_send_ws_text(fd: std.os.Fd, text: str) -> bool needs { std.sys.Net } {
+    try {
+        send_ws_text(fd, text)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+fn try_save_cfg(data_dir: str, cfg: gazeward_desktop.config.Config) -> bool needs { std.sys.Fs } {
+    try {
+        gazeward_desktop.config.save_atomic(data_dir, cfg)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+fn err_json(id: str, code: str, message: str) -> str {
+    std.json.encode<gazeward_desktop.protocol.ErrResp>(gazeward_desktop.protocol.ErrResp {
+        v: 1,
+        r#type: "error",
+        id: id.clone(),
+        code: code.clone(),
+        message: message.clone(),
+    })
+}
+
+pub fn handle_message(mut state: DaemonState, raw_text: str) -> str needs { gw_ort_shim.InferenceEngine, std.sys.Clock, std.sys.Fs } {
+    let req = std.json.decode<gazeward_desktop.protocol.ReqEnvelope>(raw_text) catch {
+        std.json.Bad { .. } => return err_json("", "bad_json", "malformed request JSON")
+    }
+    if req.v != 1 {
+        return err_json(req.id, "bad_version", "expected protocol version v=1")
+    }
+    match req.r#type {
+        "ping" => {
+            std.json.encode<gazeward_desktop.protocol.PongResp>(gazeward_desktop.protocol.PongResp {
+                v: 1,
+                r#type: "pong",
+                id: req.id,
+                mode: state.cfg.mode,
+                paused: state.cfg.paused,
+                active_ep: state.active_ep.clone(),
+            })
+        }
+        "get_status" => {
+            std.json.encode<gazeward_desktop.protocol.StatusResp>(gazeward_desktop.protocol.StatusResp {
+                v: 1,
+                r#type: "status",
+                id: req.id,
+                mode: state.cfg.mode,
+                paused: state.cfg.paused,
+                active_ep: state.active_ep.clone(),
+                frames_inferred: state.frames_inferred,
+                active_streams: state.tracker.active_stream_count(),
+                score_threshold: state.cfg.score_threshold,
+            })
+        }
+        "set_mode" => {
+            let new_mode = match gazeward_desktop.policy.ascii_lower(req.mode) {
+                "strict" => gazeward_desktop.policy.Mode.Strict
+                "standard" => gazeward_desktop.policy.Mode.Standard
+                "pause" => {
+                    state.cfg = gazeward_desktop.config.Config { paused: true, ..state.cfg }
+                    let _ = try_save_cfg(state.data_dir, state.cfg)
+                    return std.json.encode<gazeward_desktop.protocol.AckResp>(gazeward_desktop.protocol.AckResp {
+                        v: 1,
+                        r#type: "ack",
+                        id: req.id,
+                        mode: state.cfg.mode,
+                        paused: state.cfg.paused,
+                    })
+                }
+                "resume" => {
+                    state.cfg = gazeward_desktop.config.Config { paused: false, ..state.cfg }
+                    let _ = try_save_cfg(state.data_dir, state.cfg)
+                    return std.json.encode<gazeward_desktop.protocol.AckResp>(gazeward_desktop.protocol.AckResp {
+                        v: 1,
+                        r#type: "ack",
+                        id: req.id,
+                        mode: state.cfg.mode,
+                        paused: state.cfg.paused,
+                    })
+                }
+                _ => return err_json(req.id, "bad_mode", "mode must be strict, standard, pause, or resume")
+            }
+            state.cfg = gazeward_desktop.config.Config { mode: new_mode, ..state.cfg }
+            let _ = try_save_cfg(state.data_dir, state.cfg)
+            std.json.encode<gazeward_desktop.protocol.AckResp>(gazeward_desktop.protocol.AckResp {
+                v: 1,
+                r#type: "ack",
+                id: req.id,
+                mode: state.cfg.mode,
+                paused: state.cfg.paused,
+            })
+        }
+        "set_site_rule" => {
+            let act = match gazeward_desktop.policy.ascii_lower(req.action) {
+                "allow" => gazeward_desktop.policy.SiteAction.Allow
+                "filter" => gazeward_desktop.policy.SiteAction.Filter
+                "strict" | "forcestrict" | "force_strict" => gazeward_desktop.policy.SiteAction.ForceStrict
+                _ => return err_json(req.id, "bad_action", "action must be allow, filter, or force_strict")
+            }
+            state.rules.set(req.domain, act)
+            std.json.encode<gazeward_desktop.protocol.AckResp>(gazeward_desktop.protocol.AckResp {
+                v: 1,
+                r#type: "ack",
+                id: req.id,
+                mode: state.cfg.mode,
+                paused: state.cfg.paused,
+            })
+        }
+        "flag_miss" => {
+            let now_ms = std.sys.Clock.now() / 1_000_000u64
+            let frame_bytes: Vec<u8> = if !req.rgb_b64.is_empty() {
+                std.enc.base64_decode_vec(req.rgb_b64, .Standard) catch {
+                    std.Malformed { .. } => []
+                }
+            } else {
+                []
+            }
+            let rid = gazeward_desktop.config.save_review_item(
+                state.data_dir,
+                req.stream_id,
+                req.domain,
+                state.cfg.mode,
+                req.note,
+                frame_bytes.view_of(),
+                now_ms,
+            ) catch {
+                std.sys.IoError { .. } => return err_json(req.id, "io_error", "failed writing review queue item")
+            }
+            std.json.encode<gazeward_desktop.protocol.FlaggedResp>(gazeward_desktop.protocol.FlaggedResp {
+                v: 1,
+                r#type: "flagged",
+                id: req.id,
+                review_id: rid,
+            })
+        }
+        "infer_frame" => {
+            if req.width <= 0 || req.height <= 0 || req.rgb_b64.is_empty() {
+                return err_json(req.id, "bad_frame", "width, height, and rgb_b64 are required")
+            }
+            let rgb = std.enc.base64_decode_vec(req.rgb_b64, .Standard) catch {
+                std.Malformed { .. } => return err_json(req.id, "bad_base64", "rgb_b64 is not valid base64")
+            }
+            let expected_len = req.width.to_u64() * req.height.to_u64() * 3
+            if rgb.len() < expected_len {
+                return err_json(req.id, "bad_size", "decoded RGB buffer smaller than width*height*3")
+            }
+            let site_act = state.rules.lookup(req.domain)
+            let res = gw_ort_shim.InferenceEngine.detect(
+                rgb.view_of(),
+                req.width,
+                req.height,
+                state.cfg.score_threshold,
+            ) catch {
+                gw_ort_shim.OrtError.InferFailed { msg } => return err_json(req.id, "infer_error", msg)
+                gw_ort_shim.OrtError.OpenFailed { msg } => return err_json(req.id, "infer_error", msg)
+            }
+            state.frames_inferred += 1
+            let track_inputs: Vec<gazeward_desktop.tracker.TrackInput> = Vec.with_capacity(res.dets.len())
+            for i in 0..res.dets.len() {
+                let d = res.dets[i]
+                let blur = match gazeward_desktop.policy.class_from_id(d.class_id) {
+                    .Some(cls) => gazeward_desktop.policy.should_blur(
+                        state.cfg.mode,
+                        cls,
+                        d.score,
+                        state.cfg.score_threshold,
+                        site_act,
+                        state.cfg.paused,
+                    )
+                    .None => false
+                }
+                track_inputs.push(gazeward_desktop.tracker.TrackInput {
+                    box_xyxy: gazeward_desktop.tracker.TrackBox { x1: d.x1, y1: d.y1, x2: d.x2, y2: d.y2 },
+                    class_id: d.class_id,
+                    score: d.score,
+                    blur,
+                })
+            }
+            let regions = state.tracker.update(req.stream_id, track_inputs.view_of())
+            std.json.encode<gazeward_desktop.protocol.VerdictResp>(gazeward_desktop.protocol.VerdictResp {
+                v: 1,
+                r#type: "verdict",
+                id: req.id,
+                stream_id: req.stream_id,
+                mode: state.cfg.mode,
+                paused: state.cfg.paused,
+                infer_ms: res.infer_ms,
+                active_ep: state.active_ep.clone(),
+                regions,
+            })
+        }
+        _ => err_json(req.id, "unknown_type", "unsupported message type")
+    }
+}
+
+fn read_http_head(fd: std.os.Fd) -> Option<str> needs { std.sys.Net } {
+    let buf = std.bytes.Bytes.with_capacity(4096)
+    loop (iters: u64 = 0) {
+        if iters > 64 || buf.len() > 16384 {
+            return .None
+        }
+        let n = std.sys.Net.recv_upto(fd, mut buf, 4096) catch { std.sys.IoError { .. } => return .None }
+        if n == 0 {
+            return .None
+        }
+        let s = buf.to_str() catch { std.Malformed { .. } => return .None }
+        if s.contains("\r\n\r\n") {
+            return .Some(s)
+        }
+        continue(iters + 1)
+    }
+}
+
+fn process_text_payload(
+    fd: std.os.Fd,
+    mut state: DaemonState,
+    data: [u8],
+) -> bool needs { std.sys.Net, gw_ort_shim.InferenceEngine, std.sys.Clock, std.sys.Fs } {
+    let text = std.text.from_utf8_slice(data) catch {
+        std.Malformed { .. } => {
+            let _ = try_send_ws_text(fd, err_json("", "bad_utf8", "text frame not UTF-8"))
+            return true
+        }
+    }
+    let reply = handle_message(mut state, text)
+    try_send_ws_text(fd, reply)
+}
+
+fn handle_client(fd: std.os.Fd, mut state: DaemonState) needs { std.sys.Net, gw_ort_shim.InferenceEngine, std.sys.Clock, std.sys.Fs } {
+    let raw_head = match read_http_head(fd) {
+        .Some(h) => h
+        .None => return
+    }
+    match gazeward_desktop.protocol.validate_upgrade_request(raw_head, state.token, state.allow_origins.view_of()) {
+        .Health => {
+            send_http_health(fd, state)
+            return
+        }
+        .Reject { status, reason } => {
+            send_http_err(fd, status, reason)
+            return
+        }
+        .Accept { accept_key } => {
+            let resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept_key\r\n\r\n"
+            if !try_send(fd, resp) {
+                return
+            }
+        }
+    }
+
+    // Serve framed RFC 6455 WebSocket messages (including fragmented text frames) until close or EOF.
+    let rx: Vec<u8> = Vec.with_capacity(65536)
+    let tmp = std.bytes.Bytes.with_capacity(65536)
+    let frag_buf: Vec<u8> = Vec.with_capacity(0)
+    let in_frag = false
+    loop (active: bool = true) {
+        if !active {
+            break
+        }
+        // Drain complete frames already buffered
+        let parsed = gazeward_desktop.protocol.decode_client_frame(rx.view_of())
+        match parsed {
+            .Frame { fin, opcode, payload, consumed } => {
+                // Shift remaining bytes
+                let rem = rx.len() - consumed
+                let tail: Vec<u8> = Vec.with_capacity(rem)
+                for i in 0..rem {
+                    tail.push(rx[consumed + i])
+                }
+                rx.clear()
+                for i in 0..tail.len() {
+                    rx.push(tail[i])
+                }
+
+                if opcode == gazeward_desktop.protocol.WS_OP_CLOSE {
+                    let close_f = gazeward_desktop.protocol.encode_server_frame(gazeward_desktop.protocol.WS_OP_CLOSE, [])
+                    let _ = try_send(fd, close_f.view_of())
+                    break
+                } else if opcode == gazeward_desktop.protocol.WS_OP_PING {
+                    let pong_f = gazeward_desktop.protocol.encode_server_frame(gazeward_desktop.protocol.WS_OP_PONG, payload.view_of())
+                    if !try_send(fd, pong_f.view_of()) {
+                        break
+                    }
+                } else if opcode == gazeward_desktop.protocol.WS_OP_TEXT {
+                    if fin {
+                        in_frag = false
+                        frag_buf.clear()
+                        if !process_text_payload(fd, mut state, payload.view_of()) {
+                            break
+                        }
+                    } else {
+                        in_frag = true
+                        frag_buf.clear()
+                        for i in 0..payload.len() {
+                            frag_buf.push(payload[i])
+                        }
+                    }
+                } else if opcode == gazeward_desktop.protocol.WS_OP_CONT {
+                    if !in_frag {
+                        let _ = try_send_ws_text(fd, err_json("", "ws_error", "unexpected continuation frame"))
+                        break
+                    }
+                    if frag_buf.len() + payload.len() > gazeward_desktop.protocol.WS_MAX_FRAME_BYTES {
+                        let _ = try_send_ws_text(fd, err_json("", "ws_error", "message exceeds 8MB limit"))
+                        break
+                    }
+                    for i in 0..payload.len() {
+                        frag_buf.push(payload[i])
+                    }
+                    if fin {
+                        in_frag = false
+                        let ok = process_text_payload(fd, mut state, frag_buf.view_of())
+                        frag_buf.clear()
+                        if !ok {
+                            break
+                        }
+                    }
+                }
+                continue(true)
+            }
+            .Error { msg } => {
+                let _ = try_send_ws_text(fd, err_json("", "ws_error", msg))
+                break
+            }
+            .NeedMore => {
+                tmp.clear()
+                let got = std.sys.Net.recv_upto(fd, mut tmp, 65536) catch { std.sys.IoError { .. } => break }
+                if got == 0 {
+                    break
+                }
+                let tv = tmp.view_of()
+                for i in 0..tv.len() {
+                    rx.push(tv[i])
+                }
+                if rx.len() > gazeward_desktop.protocol.WS_MAX_FRAME_BYTES + 14 {
+                    break
+                }
+                continue(true)
+            }
+        }
+    }
+}
+
+pub fn serve_loopback(mut state: DaemonState, port: u16) needs { std.sys.Net, gw_ort_shim.InferenceEngine, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    // Strictly bind to loopback 127.0.0.1 (never 0.0.0.0).
+    let addr = std.sys.SocketAddr.localhost(port)
+    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions { reuse_addr: true, backlog: 16 })?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Stdio.write_out("READY ws://127.0.0.1:$port/ws ep=${state.active_ep}\n")?
+    loop (running: bool = true) {
+        if !running {
+            break
+        }
+        let client = std.sys.Net.accept(listener) catch {
+            std.sys.IoError { .. } => continue(true)
+        }
+        handle_client(client, mut state)
+        std.sys.Net.close_quiet(move client)
+        continue(true)
+    }
+}

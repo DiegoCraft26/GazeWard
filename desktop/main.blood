@@ -1,13 +1,152 @@
 namespace gazeward_desktop
 
-pub fn greet() -> str {
-    "hello from gazeward_desktop\n"
+struct CliOpts {
+    priv port_override: Option<u16>
+    priv data_dir_override: Option<str>
+    priv ep_override: Option<str>
+    priv model_dir_override: Option<str>
+    priv dll_dir_override: Option<str>
+    priv allow_local_test_origin: bool
+    priv self_test: bool
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(greet())?
+fn parse_cli(args: [str]) -> CliOpts {
+    let port_ov: Option<u16> = .None
+    let data_ov: Option<str> = .None
+    let ep_ov: Option<str> = .None
+    let model_ov: Option<str> = .None
+    let dll_ov: Option<str> = .None
+    let allow_local = false
+    let self_test = false
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "--allow-local-test-origin" {
+            allow_local = true
+            i += 1
+        } else if a == "--self-test" {
+            self_test = true
+            i += 1
+        } else if a == "--port" && i + 1 < args.len() {
+            let p = std.num.parse_u64(args[i + 1]) catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+            if p > 0 && p <= 65535 {
+                port_ov = .Some(p.to_u16())
+            }
+            i += 2
+        } else if a == "--data-dir" && i + 1 < args.len() {
+            data_ov = .Some(args[i + 1].clone())
+            i += 2
+        } else if a == "--ep" && i + 1 < args.len() {
+            ep_ov = .Some(args[i + 1].clone())
+            i += 2
+        } else if a == "--model-dir" && i + 1 < args.len() {
+            model_ov = .Some(args[i + 1].clone())
+            i += 2
+        } else if a == "--dll-dir" && i + 1 < args.len() {
+            dll_ov = .Some(args[i + 1].clone())
+            i += 2
+        } else {
+            i += 1
+        }
+    }
+    CliOpts {
+        port_override: port_ov,
+        data_dir_override: data_ov,
+        ep_override: ep_ov,
+        model_dir_override: model_ov,
+        dll_dir_override: dll_ov,
+        allow_local_test_origin: allow_local,
+        self_test,
+    }
 }
 
-test "greets" {
-    assert greet() == "hello from gazeward_desktop\n"
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { gw_ort_shim.OrtC } {
+    let args = std.os.args()
+    let opts = parse_cli(args.view_of())
+    let data_dir = match opts.data_dir_override {
+        .Some(v) => v
+        .None => config.resolve_data_dir()
+    }
+    let cfg = config.load_or_init(data_dir) catch {
+        config.ConfigError.Io { msg } => {
+            std.sys.Stdio.eprintln("config io error: $msg")
+            return 1
+        }
+        config.ConfigError.MalformedJson { msg } => {
+            std.sys.Stdio.eprintln("config schema error: $msg")
+            return 1
+        }
+    }
+    let tok = config.load_or_create_token(data_dir) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("failed creating local token")
+            return 1
+        }
+    }
+
+    let port = opts.port_override ?? cfg.ws_port
+    let ep_pref = policy.ascii_lower(opts.ep_override ?? cfg.ep_preference)
+    let ep_mode: i32 = if ep_pref == "cpu" { 0 } else { 1 }
+    let model_dir = opts.model_dir_override ?? cfg.model_dir
+    let dll_dir = opts.dll_dir_override ?? cfg.dll_dir
+    let model_path = std.path.join(model_dir, "warddet_seg_small_v1.onnx")
+
+    let (handle, active_ep_code) = gw_ort_shim.open_session(model_path, dll_dir, ep_mode, 0, 8) catch {
+        gw_ort_shim.OrtError.OpenFailed { msg } => {
+            std.sys.Stdio.eprintln("ort open failed: $msg")
+            return 2
+        }
+        gw_ort_shim.OrtError.InferFailed { msg } => {
+            std.sys.Stdio.eprintln("ort error: $msg")
+            return 2
+        }
+    }
+    defer gw_ort_shim.close_session(handle)
+
+    let active_ep = ws_server.active_ep_name(active_ep_code)
+    if opts.self_test {
+        std.sys.Stdio.write_out("SELF_TEST_OK abi=${gw_ort_shim.abi_version()} active_ep=$active_ep\n") catch {
+            std.sys.IoError { .. } => return 4
+        }
+        return 0
+    }
+
+    let rules = policy.SiteRules.new() catch {
+        std.sys.IoError { .. } => policy.SiteRules.new_seeded(policy.default_sip_key())
+    }
+    for i in 0..cfg.site_rules.len() {
+        let e = cfg.site_rules[i]
+        rules.set(e.domain, e.action)
+    }
+    let tr = tracker.StreamTracker.new(cfg.hold_miss_frames, 30_000) catch {
+        std.sys.IoError { .. } => tracker.StreamTracker.new_seeded(policy.default_sip_key(), cfg.hold_miss_frames, 30_000)
+    }
+    let allow_origins: Vec<str> = cfg.allow_origins.clone()
+    if opts.allow_local_test_origin {
+        allow_origins.push("null")
+        allow_origins.push("file://")
+    }
+
+    let state = ws_server.DaemonState {
+        cfg,
+        rules,
+        tracker: tr,
+        ort_handle: handle,
+        active_ep,
+        token: tok,
+        data_dir,
+        frames_inferred: 0,
+        allow_origins,
+    }
+    provide { gw_ort_shim.LiveInferenceEngine(handle) } {
+        ws_server.serve_loopback(mut state, port) catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("ws server failed to bind 127.0.0.1:$port")
+                return 3
+            }
+        }
+    }
+    0
+    }
 }

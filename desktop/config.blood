@@ -1,0 +1,150 @@
+namespace gazeward_desktop.config
+
+@derive(std.Json, Eq, Show)
+pub struct SiteRuleEntry {
+    pub domain: str
+    pub action: gazeward_desktop.policy.SiteAction
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Config {
+    pub schema_version: u32 = 1
+    pub mode: gazeward_desktop.policy.Mode = .Standard
+    pub ws_port: u16 = 17845
+    pub ep_preference: str = "directml"
+    pub score_threshold: f64 = 0.35
+    pub blur_radius: u32 = 18
+    pub fail_closed_timeout_ms: u64 = 150
+    pub hold_miss_frames: u32 = 4
+    pub paused: bool = false
+    pub allow_origins: Vec<str> = []
+    pub allow_exes: Vec<str> = ["vlc.exe", "mpc-hc64.exe"]
+    pub site_rules: Vec<SiteRuleEntry> = []
+    pub model_dir: str = "data/models"
+    pub dll_dir: str = "data/runtime/directml"
+    pub review_queue_max_mb: u64 = 256
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ReviewRecord {
+    pub id: str
+    pub timestamp_ms: u64
+    pub stream_id: str
+    pub domain: str
+    pub mode: gazeward_desktop.policy.Mode
+    pub note: str
+    pub frame_file: str
+}
+
+pub enum ConfigError {
+    Io { msg: str }
+    MalformedJson { msg: str }
+}
+
+pub fn default_config() -> Config {
+    Config {}
+}
+
+pub fn resolve_data_dir() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("GAZEWARD_DATA_DIR") {
+        .Some(v) if !v.trim().is_empty() => v.trim().clone()
+        _ => "data"
+    }
+}
+
+pub fn load_or_init(data_dir: str) -> Config needs { std.sys.Fs } fails { ConfigError } {
+    let cfg_path = std.path.join(data_dir, "config.json")
+    let exists = std.sys.Fs.exists(cfg_path) catch {
+        std.sys.IoError { .. } => fail .Io { msg: "failed checking config.json" }
+    }
+    if !exists {
+        let cfg = default_config()
+        save_atomic(data_dir, cfg) catch {
+            std.sys.IoError { .. } => fail .Io { msg: "failed creating initial config.json" }
+        }
+        return cfg
+    }
+    let raw = std.sys.Fs.read_text(cfg_path) catch {
+        std.sys.IoError { .. } => fail .Io { msg: "failed reading config.json" }
+        std.Malformed { .. } => fail .MalformedJson { msg: "config.json is not valid UTF-8" }
+    }
+    std.json.decode<Config>(raw) catch {
+        std.json.Bad { .. } => fail .MalformedJson { msg: "config.json schema error" }
+    }
+}
+
+pub fn save_atomic(data_dir: str, cfg: Config) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(data_dir)?
+    let cfg_path = std.path.join(data_dir, "config.json")
+    let body = std.json.encode<Config>(cfg)
+    std.sys.Fs.write_atomic(cfg_path, body)?
+}
+
+fn hex_encode(bytes: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(bytes.len() * 2)
+    for i in 0..bytes.len() {
+        let b = bytes[i].to_u64()
+        out.push_byte(digits.byte((b >> 4) & 15))
+        out.push_byte(digits.byte(b & 15))
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn load_or_create_token(data_dir: str) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let tok_path = std.path.join(data_dir, "token")
+    if std.sys.Fs.exists(tok_path)? {
+        let existing: Option<str> = try {
+            .Some(std.sys.Fs.read_text(tok_path)?)
+        } catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => .None
+        }
+        if existing is .Some(raw) {
+            let trimmed = raw.trim()
+            if trimmed.len() >= 32 {
+                return trimmed.clone()
+            }
+        }
+    }
+    std.sys.Fs.make_dir_all(data_dir)?
+    let rand_bytes = std.sys.Random.bytes(32) catch {
+        std.os.Errno { .. } => std.bytes.of_str("gazeward-fallback-local-token-32b")
+    }
+    let tok = hex_encode(rand_bytes.view_of())
+    std.sys.Fs.write_atomic(tok_path, tok)?
+    tok
+}
+
+pub fn save_review_item(
+    data_dir: str,
+    stream_id: str,
+    domain: str,
+    mode: gazeward_desktop.policy.Mode,
+    note: str,
+    frame_bytes: [u8],
+    now_ms: u64,
+) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let rq_dir = std.path.join(data_dir, "review_queue")
+    std.sys.Fs.make_dir_all(rq_dir)?
+    let id = "miss_$now_ms"
+    let frame_file = if frame_bytes.len() > 0 {
+        let f = "$id.bin"
+        let fpath = std.path.join(rq_dir, f)
+        std.sys.Fs.write_atomic(fpath, frame_bytes)?
+        f
+    } else {
+        ""
+    }
+    let rec = ReviewRecord {
+        id: id.clone(),
+        timestamp_ms: now_ms,
+        stream_id: stream_id.clone(),
+        domain: domain.clone(),
+        mode,
+        note: note.clone(),
+        frame_file,
+    }
+    let jpath = std.path.join(rq_dir, "$id.json")
+    std.sys.Fs.write_atomic(jpath, std.json.encode<ReviewRecord>(rec))?
+    id
+}

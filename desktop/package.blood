@@ -8,5 +8,10 @@ Package {
             source: .Path { path: "../ffi/hello_shim" }
             allow_ffi: true
         }
+        Dep {
+            name: "gw_ort_shim"
+            source: .Path { path: "../ffi/ort_shim" }
+            allow_ffi: true
+        }
     ]
 }

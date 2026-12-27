@@ -1,0 +1,74 @@
+namespace gazeward_desktop.protocol
+
+test "RFC 6455 Sec-WebSocket-Accept vector" {
+    assert compute_ws_accept("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+}
+
+test "upgrade request auth and origin validation" {
+    let ok_req = "GET /ws?token=abc123 HTTP/1.1\r\nHost: 127.0.0.1:17845\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: chrome-extension://abcdef\r\n\r\n"
+    match validate_upgrade_request(ok_req, "abc123", []) {
+        .Accept { accept_key } => assert accept_key == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        _ => assert false
+    }
+
+    let bad_tok = "GET /ws?token=wrong HTTP/1.1\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: chrome-extension://abcdef\r\n\r\n"
+    match validate_upgrade_request(bad_tok, "abc123", []) {
+        .Reject { status, .. } => assert status == 401
+        _ => assert false
+    }
+
+    let evil_origin = "GET /ws?token=abc123 HTTP/1.1\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: https://evil.example\r\n\r\n"
+    match validate_upgrade_request(evil_origin, "abc123", []) {
+        .Reject { status, .. } => assert status == 403
+        _ => assert false
+    }
+
+    let health = "GET /health HTTP/1.1\r\nHost: 127.0.0.1:17845\r\n\r\n"
+    match validate_upgrade_request(health, "abc123", []) {
+        .Health => assert true
+        _ => assert false
+    }
+}
+
+test "client frame decode unmasks payload and rejects unmasked" {
+    // Masked "hi" with mask [1, 2, 3, 4]
+    let frame: Vec<u8> = [0x81, 0x82, 1, 2, 3, 4, 104 ^ 1, 105 ^ 2]
+    match decode_client_frame(frame.view_of()) {
+        .Frame { fin, opcode, payload, consumed } => {
+            assert fin
+            assert opcode == WS_OP_TEXT
+            assert consumed == 8
+            let s = std.text.from_utf8_slice(payload.view_of())?
+            assert s == "hi"
+        }
+        _ => assert false
+    }
+
+    // Fragmented frame header (FIN=0, opcode=TEXT) is accepted for reassembly.
+    let frag: Vec<u8> = [0x01, 0x81, 1, 2, 3, 4, 104 ^ 1]
+    match decode_client_frame(frag.view_of()) {
+        .Frame { fin, opcode, payload, consumed } => {
+            assert !fin
+            assert opcode == WS_OP_TEXT
+            assert consumed == 7
+            assert payload.len() == 1 && payload[0] == 104
+        }
+        _ => assert false
+    }
+
+    let unmasked: Vec<u8> = [0x81, 0x02, 104, 105]
+    match decode_client_frame(unmasked.view_of()) {
+        .Error { .. } => assert true
+        _ => assert false
+    }
+}
+
+test "server frame encode small text" {
+    let enc = encode_server_frame(WS_OP_TEXT, "ok")
+    assert enc.len() == 4
+    let v = enc.view_of()
+    assert v[0] == 0x81
+    assert v[1] == 2
+    assert v[2] == 111
+    assert v[3] == 107
+}

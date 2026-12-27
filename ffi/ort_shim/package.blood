@@ -1,0 +1,12 @@
+Package {
+    name: "gw_ort_shim"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["gw_ort_*"]
+        windows: Link {
+            c_sources: ["ort_shim.c"]
+            include_dirs: [".", "vendor/include"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"]
+        }
+    }
+}

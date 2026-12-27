@@ -1,0 +1,44 @@
+namespace gazeward_desktop.policy
+
+test "policy class mapping" {
+    assert class_from_id(0) == .Some(.FemaleNonModest)
+    assert class_from_id(1) == .Some(.FemaleModest)
+    assert class_from_id(2) == .Some(.Male)
+    assert class_from_id(3) == .None
+    assert class_from_id(-1) == .None
+}
+
+test "policy strict vs standard vs allow vs paused" {
+    assert should_blur(.Standard, .FemaleNonModest, 0.80, 0.35, .Filter, false)
+    assert !should_blur(.Standard, .FemaleModest, 0.80, 0.35, .Filter, false)
+    assert should_blur(.Strict, .FemaleModest, 0.80, 0.35, .Filter, false)
+    assert should_blur(.Standard, .FemaleModest, 0.80, 0.35, .ForceStrict, false)
+    assert !should_blur(.Strict, .FemaleNonModest, 0.99, 0.35, .Allow, false)
+    assert !should_blur(.Strict, .FemaleNonModest, 0.99, 0.35, .Filter, true)
+    assert !should_blur(.Strict, .Male, 1.0, 0.0, .ForceStrict, false)
+    assert !should_blur(.Strict, .FemaleNonModest, 0.34, 0.35, .Filter, false)
+}
+
+test "site rules normalize and match parent domain" {
+    let r = SiteRules.new_seeded(default_sip_key())
+    r.set("WWW.YouTube.COM.", .ForceStrict)
+    r.set("example.org", .Allow)
+    assert r.lookup("youtube.com") == .ForceStrict
+    assert r.lookup("m.youtube.com") == .ForceStrict
+    assert r.lookup("sub.example.org") == .Allow
+    assert r.lookup("other.net") == .Filter
+}
+
+test "male is never blurred under any parameters" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let score = t.pick(1001).to_f64() / 1000.0
+    let thresh = t.pick(1001).to_f64() / 1000.0
+    let mode = if t.pick(2) == 0 { Mode.Strict } else { Mode.Standard }
+    let act = match t.pick(3) {
+        0 => SiteAction.Filter
+        1 => SiteAction.Allow
+        _ => SiteAction.ForceStrict
+    }
+    let paused = t.pick(2) == 0
+    assert !should_blur(mode, .Male, score, thresh, act, paused)
+}

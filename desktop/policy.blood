@@ -1,0 +1,136 @@
+namespace gazeward_desktop.policy
+
+@derive(std.Json, Eq, Show, Copy)
+pub enum Mode {
+    Strict
+    Standard
+}
+
+@derive(std.Json, Eq, Show, Copy)
+pub enum SiteAction {
+    Filter
+    Allow
+    ForceStrict
+}
+
+@derive(Eq, Show, Copy)
+pub enum PolicyClass {
+    FemaleNonModest
+    FemaleModest
+    Male
+}
+
+pub fn class_from_id(id: i32) -> Option<PolicyClass> {
+    match id {
+        0 => .Some(.FemaleNonModest)
+        1 => .Some(.FemaleModest)
+        2 => .Some(.Male)
+        _ => .None
+    }
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let ch = s.byte(i)
+        if ch >= 65 && ch <= 90 {
+            b.push_byte(ch + 32)
+        } else {
+            b.push_byte(ch)
+        }
+    }
+    b.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+pub fn normalize_domain(domain: str) -> str {
+    let d = ascii_lower(domain.trim())
+    let no_dot = if d.ends_with(".") && d.len() > 1 {
+        d[0..(d.len() - 1)].clone()
+    } else {
+        d
+    }
+    if no_dot.starts_with("www.") && no_dot.len() > 4 {
+        no_dot[4..no_dot.len()].clone()
+    } else {
+        no_dot
+    }
+}
+
+pub fn default_sip_key() -> std.crypto.SipKey {
+    std.crypto.SipKey.from_bytes(b"GazeWardWardDet1")
+}
+
+pub struct SiteRules {
+    priv rules: std.SecureMap<str, SiteAction>
+}
+
+pub fn SiteRules.new() -> SiteRules needs { std.sys.Random } fails { std.sys.IoError } {
+    SiteRules { rules: std.SecureMap.new()? }
+}
+
+pub fn SiteRules.new_seeded(key: std.crypto.SipKey) -> SiteRules {
+    SiteRules { rules: std.SecureMap.with_key(key) }
+}
+
+pub fn SiteRules.set(mut s: SiteRules, domain: str, action: SiteAction) {
+    let key = normalize_domain(domain)
+    if !key.is_empty() {
+        s.rules.insert(move key, action)
+    }
+}
+
+pub fn SiteRules.remove(mut s: SiteRules, domain: str) {
+    let key = normalize_domain(domain)
+    let _ = s.rules.remove(key)
+}
+
+pub fn SiteRules.lookup(s: SiteRules, domain: str) -> SiteAction {
+    let d = normalize_domain(domain)
+    if d.is_empty() {
+        return .Filter
+    }
+    if s.rules.get_cloned(d.clone()) is .Some(act) {
+        return act
+    }
+    // Walk parent domains: m.youtube.com -> youtube.com
+    loop (cur: str = d) {
+        let dot = cur.find(".") catch { NotFound => return .Filter }
+        if dot + 1 >= cur.len() {
+            return .Filter
+        }
+        let parent = cur[(dot + 1)..cur.len()].clone()
+        if s.rules.get_cloned(parent.clone()) is .Some(act) {
+            return act
+        }
+        continue(parent)
+    }
+}
+
+pub fn should_blur(
+    mode: Mode,
+    cls: PolicyClass,
+    score: f64,
+    threshold: f64,
+    site_action: SiteAction,
+    paused: bool,
+) -> bool {
+    if paused {
+        return false
+    }
+    if site_action == .Allow {
+        return false
+    }
+    if score < threshold {
+        return false
+    }
+    let effective_mode = if site_action == .ForceStrict {
+        Mode.Strict
+    } else {
+        mode
+    }
+    match cls {
+        .Male => false
+        .FemaleNonModest => true
+        .FemaleModest => effective_mode == .Strict
+    }
+}

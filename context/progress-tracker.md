@@ -5,17 +5,17 @@ Update this file after every meaningful implementation change with the current d
 ## Project status
 
 - Status: In progress
-- Last updated: 2026-12-27 23:55
+- Last updated: 2026-12-28 00:18
 
 Valid statuses are `Template (uninitialized)`, `Initialized, awaiting approval`, `In progress`, `Paused`, and `Complete`.
 
 ## Current phase
 
-- **Units 1, 1.5, 2 & 3 COMPLETE** (`190.85 CU` remaining, `0` active assignments, `9.12 CU` total spent across Units 1–3). **WardDet v1.0.0** (`RFDETRSegSmall` `384×384` + pretrained `convnext_tiny.dinov3_lvd1689m` L2-norm tracker `256×256`, **`61.22M` combined params**) is trained, exported, SHA-256 verified, schema-validated (`models/manifest.json`, `models/tracker_manifest.json`), visually audited in `ego-browser` (`54/54`, `0` broken), and uploaded to `d13e14f15@gmail.com` Drive `GazeWard/exports/` + `eval/`.
+- **Units 1, 1.5, 2, 3 & 4 COMPLETE** (`190.85 CU` remaining, `0` active assignments, `9.12 CU` total spent across Units 1–3). Portable `LLVM 22.1.0` + `xwin 0.10.0` (MSVC CRT `14.44.17.14` + Win11 SDK `10.0.26100`) toolchain is installed on `I:\Development\GazeWard\data\toolchains\`. C11 `ffi/ort_shim` (CPU + DirectML RX 5500 XT) and pure-`std` `desktop/` Blood core daemon (`gazeward-daemon.exe`, `0` lint findings, `14/14` native tests, RFC 6455 loopback WS with fragmentation, `11/11` live `ego-browser` E2E checks) are built and verified.
 
 ## Current goal
 
-- Begin **Unit 4**: install LLVM Clang + MSVC Build Tools (with Windows SDK) under `I:\Development\GazeWard\data\toolchains\`, build `ffi/ort_shim` (C11 ONNX Runtime wrapper supporting DirectML RX 5500 XT + OpenVINO CPU fallback), and build the `desktop/` Blood core daemon.
+- Begin **Unit 5**: build `extension/` thin MV3 browser extension (Vanilla TypeScript + Bun, fail-closed CSS pre-blur, DOM Gaussian mask lock, minimal popup, Flag Miss capture), self-tested in `ego-browser` against `gazeward-daemon.exe`.
 
 ## Completed
 
@@ -104,22 +104,35 @@ Valid statuses are `Template (uninitialized)`, `Initialized, awaiting approval`,
     - **OpenVINO CPU (`i5-10400`, `1.9.0`):** Detector `365.87 ms` (`2.73 FPS`, `detected_mask_iou = 1.0000`, `top1_class_agreement = 1.0000`); Tracker `83.14 ms` (`cos_vs_cpu = 1.000000`). Best exact-parity CPU fallback.
     - **ORT CPU (`8` thr):** Detector `440.53 ms` (`2.27 FPS`); Tracker `72.86 ms`.
   - **Visual audit & Drive upload (`ego-browser`, tab `p12` kept open):** `unit3_eval_audit.html` loaded **`54/54` images (`0` broken)**; all 6 filter screenshots confirmed tight silhouettes, 6/6 CelebA men unblurred, `abaya_000002.jpg` unblurred in Standard / blurred in Strict, anime blurred cleanly in both modes, and flat folded garments ignored. Uploaded eval files to `GazeWard/eval/` (`https://drive.google.com/drive/u/6/folders/1RtokuwvxEqsjYmxpZjzkSr-7ZJgcEn5n`) and manifests + reports + both `.onnx` weights to `GazeWard/exports/` (`https://drive.google.com/drive/u/6/folders/1955_qZeZBuM-3fHr5hGr5756qECT9udg`).
+- **2026-12-28 | Unit 4 Complete — Portable LLVM+MSVC Toolchain, C11 `ffi/ort_shim`, and Pure-`std` Blood Core Daemon:**
+  - **Portable toolchain (`I:\Development\GazeWard\data\toolchains\`, zero admin/UAC, installers & cache deleted):** Extracted **LLVM `22.1.0`** (`clang.exe` + `lld-link.exe`, target `x86_64-pc-windows-msvc`) and SHA-256 verified **`xwin 0.10.0`**; merged unpacked **MSVC CRT `14.44.17.14`** + **Windows 11 SDK `10.0.26100`** into `data/toolchains/winsdk/`. Created `data/toolchains/activate.ps1` setting `PATH`, `BLOOD_CC`, `INCLUDE`, `LIB`, `TMP`, `TEMP`. Disk free: `C:` `14.58 GB`, `I:` `46.75 GB`.
+  - **Staged runtime DLLs (`data/runtime/`):** `directml/{onnxruntime.dll, DirectML.dll, onnxruntime_providers_shared.dll}` (`1.24.4`) and `cpu/onnxruntime.dll` (`1.32.0`).
+  - **C11 `ffi/ort_shim` (`ort_shim.{h,c}`, `smoke_test.c`, `package.blood`, `mod.blood`):** Dynamic-loading ORT C API shim calling `base->GetApi(24)` (with fallback `21`, `17`) for ABI compatibility across both `1.24.4` DirectML and `1.32.0` CPU; fixed MSVC `fopen` deprecation with `fopen_s` in `smoke_test.c`; exposed `LiveInferenceEngine` and `MockInferenceEngine` layers inside `gw_ort_shim` (so `desktop` consumes it with `allow_ffi: true` without declaring `.Ffi`). Compiled cleanly with `clang -std=c11 -Wall -Wextra -Werror -O2` and passed `ORT_SMOKE_PASS`:
+    - CPU (`active_ep=0`): `abaya` `cls=1 score=0.737 infer=442.62ms`, `anime` `cls=0 score=0.856 infer=481.93ms`.
+    - DirectML RX 5500 XT (`active_ep=1`): `abaya` `cls=1 score=0.736 infer=75.72ms`, `anime` `cls=0 score=0.856 infer=76.36ms`, tracker `dim=768 l2_norm=1.000000 infer=10.54ms`.
+  - **`desktop/` Blood core daemon (`policy`, `tracker`, `config`, `protocol`, `ws_server`, `main` + `*_tests.blood`):**
+    - Pure-`std` RFC 6455 loopback-only (`127.0.0.1`) WebSocket server (with `/health`, constant-time token auth, `Origin` check, `SipHash`-keyed `SecureMap`, and **RFC 6455 fragmented text-frame reassembly `FIN=0` + `WS_OP_CONT`** added after Chromium fragmented large `infer_frame` payloads).
+    - Policy engine (`Mode.{Strict,Standard}`, parent-domain `SiteRules`, `male` never blurred property test), IoU stream tracker with `hold_miss_frames` hysteresis and stale-stream TTL eviction, atomic JSON config + `review_queue/` persistence.
+    - Blood `v0.0.22` gates: `blood check --all-errors` (`ok: check`), `blood lint` (`ok: 0 lint findings`), `blood test` native (`14/14 passed, 0 failed`), `blood build gazeward_desktop.main --release -o data/bin/gazeward-daemon.exe` (`ok: built`), `--self-test` -> `SELF_TEST_OK abi=1 active_ep=directml`.
+  - **Security & Live `ego-browser` E2E WebSocket verification (`ws_harness.html`, `round-20.mjs`, tab `p14` kept open):**
+    - `GET /health` -> `200` (`active_ep="directml"`); bad/missing token -> `401 unauthorized`; `Origin: https://evil.example` -> `403 origin denied`.
+    - **`UNIT4_WS_PASS (11/11 checks)`** (screenshot visually inspected at `data/unit4_test/ws_live_test.png`):
+      - Standard: `abaya` `track_id=1 cls=1 score=0.736 blur=false` (`rtt=104.8ms`, `infer=89.13ms`); `anime` `track_id=2 cls=0 score=0.856 blur=true` (`rtt=112.3ms`, `infer=80.95ms`); `male` `track_id=3 cls=2 score=0.955 blur=false` (`rtt=83.6ms`, `infer=79.06ms`).
+      - Strict: `abaya` `track_id=1 cls=1 score=0.736 blur=true` (`rtt=91.5ms`, `infer=79.31ms`); `anime` `track_id=2 cls=0 score=0.856 blur=true` (`rtt=115.6ms`, `infer=76.53ms`); `male` `track_id=3 cls=2 score=0.955 blur=false` (`rtt=81.8ms`, `infer=77.61ms`).
+      - `flag_miss` wrote `data/unit4_test/daemon_data/review_queue/miss_36858933.json`; `get_status` reported `frames_inferred=6`, `active_streams=3`.
 
 ## In progress
 
-- Handing back to planning model to start **Unit 4** (`LLVM Clang + MSVC Build Tools` under `I:\Development\GazeWard\data\toolchains\`, `ffi/ort_shim`, and Blood core daemon).
+- Handing back to planning model to start **Unit 5** (`extension/` MV3 browser extension, Vanilla TS + Bun, self-tested in `ego-browser`).
 
 ## Next up
 
-1. **Unit 4 (Next).** Install LLVM Clang + MSVC Build Tools (with Windows SDK) under `I:\Development\GazeWard\data\toolchains\` for native `blood build`, then build `ffi/ort_shim` (C11 ONNX Runtime wrapper: DirectML RX 5500 XT default when parity verified + OpenVINO CPU fallback) and `desktop/` Blood core daemon (policy engine, tracker hysteresis, JSON config, localhost WebSocket server).
-2. **Unit 5.** Build `extension/` thin MV3 browser extension (fail-closed CSS pre-blur, DOM Gaussian mask lock, minimal popup, Flag Miss capture).
-3. **Unit 6.** Build `desktop/` dual-mode `pkg/ui` (Normal view + Diagnostics drawer/tab with live telemetry and missed-frame review queue) and `ffi/win32_overlay` (DXGI Desktop Duplication + Direct2D `WDA_EXCLUDEFROMCAPTURE` overlay).
-4. **Unit 7.** Mine flagged failures from real Edge/VLC usage (plus Unit 2/3 noted edge cases: 3 dual-box saree `FM` items, `coco_p_val_000071.jpg` feet-behind-donuts, tiny sunset silhouette `anime_female_000064.jpg`), run Wave 2 Colab hard-negative retraining for `WardDet` v2.1, and verify all v1 success criteria.
+1. **Unit 5 (Next).** Build `extension/` thin MV3 browser extension (fail-closed CSS pre-blur, DOM Gaussian mask lock, minimal popup, Flag Miss capture), self-tested in `ego-browser`.
+2. **Unit 6.** Build `desktop/` dual-mode `pkg/ui` (Normal view + Diagnostics drawer/tab with live telemetry and missed-frame review queue) and `ffi/win32_overlay` (DXGI Desktop Duplication + Direct2D `WDA_EXCLUDEFROMCAPTURE` overlay).
+3. **Unit 7.** Mine flagged failures from real Edge/VLC usage (plus Unit 2/3 noted edge cases: 3 dual-box saree `FM` items, `coco_p_val_000071.jpg` feet-behind-donuts, tiny sunset silhouette `anime_female_000064.jpg`), run Wave 2 Colab hard-negative retraining for `WardDet` v2.1, and verify all v1 success criteria.
 
 ## Open questions
 
-- **Native Blood Windows build toolchain:** Blood `v0.0.22` emits `--target=x86_64-pc-windows-msvc` Clang flags (`-faddrsig`, `-fms-runtime-lib=dll`) and refuses `w64devkit` GCC. Before Unit 4 native `blood build`, decide whether to install `LLVM.LLVM` + Visual Studio Build Tools (C++ workload + Windows SDK, several GB) on `C:` (currently 17.77 GB free) or custom path on `I:` / `D:`.
-- Exact `WardDet` input resolution trade-off (`512x512` vs `640x640`) for hitting target FPS on Intel Core i5-10400 ONNX Runtime CPU / OpenVINO (measure during Unit 1/3).
 - Confirm whether Blood's `pkg/ui` D3D12 backend on Windows 11 works cleanly alongside DXGI Desktop Duplication on the RX 5500 XT driver during Unit 6.
 
 ## Architecture decisions
@@ -151,6 +164,7 @@ Valid statuses are `Template (uninitialized)`, `Initialized, awaiting approval`,
 - `timm` DINOv3 ConvNeXt-Tiny identifier: `convnext_tiny.dinov3_lvd1689m` (`pretrained=False` for Day-1 random-weight smoke test; pretrained weights on `facebook/dinov3-convnext-tiny-pretrain-lvd1689m` are gated on Hugging Face).
 - Local EP packages verified (2026-12-27): `onnx 1.24.0`, `onnxruntime 1.32.0`, `onnxruntime-ep-openvino 1.9.0` (plugin EP via `ort.register_execution_provider_library` + `ov_device`=`CPU`|`GPU.0`), `onnxruntime-directml 1.24.4` (`DmlExecutionProvider` with `enable_mem_pattern=False`, `ORT_SEQUENTIAL`).
 - Unit 2 teacher models & datasets verified (2026-12-27): `IDEA-Research/grounding-dino-base` + `facebook/sam2.1-hiera-large` (Apache 2.0, ungated), `Qwen/Qwen3-VL-4B-Instruct` via `vLLM` (T4 FP16 eager, `1.000` parse rate, `0.98 img/s`), `NaiveDev/coco-2017-instance` (`categories`, `person=0`), `mlnomad/imnet1k_abaya` (real photos), `Harshtherocking/indian-fashion-ecommerce`, `latentcat/animesfw`, `HuggingFaceM4/FairFace`, `flwrlabs/celeba`. (`herutriana44/hijab_dataset` rejected — contains binary masks only.)
+- Unit 4 toolchain & Blood `v0.0.22` verified (2026-12-28): `llvmorg-22.1.0` (`LLVM-22.1.0-win64.exe`), `xwin 0.10.0` (MSVC CRT `14.44.17.14` + Win11 SDK `10.0.26100`), Blood `share/blood/skill/references/language.md`, `blood guide effects`, `blood build --help`, `blood show --docs std.crypto.SipKey`, `blood show --sig std.sys.Fs.exists std.sys.Fs.write_atomic std.sys.Net.send std.sys.Net.recv_upto std.num.parse_u64 std.bytes.Bytes.to_str`, `blood map --sig std/crypto/siphash.blood`.
 
 ## Session notes
 

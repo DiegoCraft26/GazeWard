@@ -1,0 +1,306 @@
+namespace gazeward_desktop.protocol
+
+@derive(std.Json, Eq, Show)
+pub struct ReqEnvelope {
+    pub v: u32 = 0
+    pub r#type: str = ""
+    pub id: str = ""
+    pub stream_id: str = ""
+    pub domain: str = ""
+    pub width: i32 = 0
+    pub height: i32 = 0
+    pub rgb_b64: str = ""
+    pub mode: str = ""
+    pub action: str = ""
+    pub note: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct PongResp {
+    pub v: u32 = 1
+    pub r#type: str = "pong"
+    pub id: str = ""
+    pub mode: gazeward_desktop.policy.Mode = .Standard
+    pub paused: bool = false
+    pub active_ep: str = "cpu"
+}
+
+@derive(std.Json, Eq, Show)
+pub struct VerdictResp {
+    pub v: u32 = 1
+    pub r#type: str = "verdict"
+    pub id: str = ""
+    pub stream_id: str = ""
+    pub mode: gazeward_desktop.policy.Mode = .Standard
+    pub paused: bool = false
+    pub infer_ms: f64 = 0.0
+    pub active_ep: str = "cpu"
+    pub regions: Vec<gazeward_desktop.tracker.TrackedRegion> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AckResp {
+    pub v: u32 = 1
+    pub r#type: str = "ack"
+    pub id: str = ""
+    pub mode: gazeward_desktop.policy.Mode = .Standard
+    pub paused: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct FlaggedResp {
+    pub v: u32 = 1
+    pub r#type: str = "flagged"
+    pub id: str = ""
+    pub review_id: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct StatusResp {
+    pub v: u32 = 1
+    pub r#type: str = "status"
+    pub id: str = ""
+    pub mode: gazeward_desktop.policy.Mode = .Standard
+    pub paused: bool = false
+    pub active_ep: str = "cpu"
+    pub frames_inferred: u64 = 0
+    pub active_streams: u64 = 0
+    pub score_threshold: f64 = 0.35
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ErrResp {
+    pub v: u32 = 1
+    pub r#type: str = "error"
+    pub id: str = ""
+    pub code: str = ""
+    pub message: str = ""
+}
+
+pub enum UpgradeDecision {
+    Health
+    Accept { accept_key: str }
+    Reject { status: u16, reason: str }
+}
+
+pub fn compute_ws_accept(client_key: str) -> str {
+    let guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+    let h = std.crypto.Sha1.new()
+    h.update(client_key.trim())
+    h.update(guid)
+    let digest = h.finish()
+    std.enc.base64_str(digest, .Standard)
+}
+
+fn origin_allowed(origin: str, allow_origins: [str]) -> bool {
+    let o = gazeward_desktop.policy.ascii_lower(origin.trim())
+    if o.is_empty() {
+        return false
+    }
+    if o.starts_with("chrome-extension://") || o.starts_with("moz-extension://") || o.starts_with("extension://") {
+        return true
+    }
+    for i in 0..allow_origins.len() {
+        if o == gazeward_desktop.policy.ascii_lower(allow_origins[i].trim()) {
+            return true
+        }
+    }
+    false
+}
+
+fn extract_query_token(target: str) -> str {
+    let q = target.find("?") catch { NotFound => return "" }
+    if q + 1 >= target.len() {
+        return ""
+    }
+    let qs = target[(q + 1)..target.len()].clone()
+    let parts = qs.split("&")
+    for i in 0..parts.len() {
+        let p = parts[i]
+        if p.starts_with("token=") {
+            return p[6..p.len()].clone()
+        }
+    }
+    ""
+}
+
+fn parse_path_only(target: str) -> str {
+    let q = target.find("?") catch { NotFound => return target.clone() }
+    target[0..q].clone()
+}
+
+fn constant_time_eq(a: str, b: str) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let diff: u8 = 0
+    for i in 0..a.len() {
+        diff = diff | (a.byte(i) ^ b.byte(i))
+    }
+    diff == 0
+}
+
+pub fn validate_upgrade_request(
+    raw_http: str,
+    expected_token: str,
+    allow_origins: [str],
+) -> UpgradeDecision {
+    let lines = raw_http.split("\r\n")
+    if lines.is_empty() {
+        return .Reject { status: 400, reason: "empty request" }
+    }
+    let req_parts = lines[0].split(" ")
+    if req_parts.len() < 2 {
+        return .Reject { status: 400, reason: "bad request line" }
+    }
+    let method = req_parts[0]
+    let target = req_parts[1]
+    let path = parse_path_only(target)
+    if method == "GET" && path == "/health" {
+        return .Health
+    }
+    if method != "GET" || path != "/ws" {
+        return .Reject { status: 404, reason: "not found" }
+    }
+
+    // Parse untrusted HTTP headers into SipHash-keyed SecureMap.
+    let headers: std.SecureMap<str, str> = std.SecureMap.with_key(gazeward_desktop.policy.default_sip_key())
+    for i in 1..lines.len() {
+        let ln = lines[i]
+        if ln.is_empty() {
+            break
+        }
+        let colon = ln.find(":") catch { NotFound => continue }
+        let k = gazeward_desktop.policy.ascii_lower(ln[0..colon].trim().clone())
+        let v = ln[(colon + 1)..ln.len()].trim().clone()
+        headers.insert(move k, move v)
+    }
+
+    let upgrade = gazeward_desktop.policy.ascii_lower(headers.get_cloned("upgrade") ?? "")
+    if upgrade != "websocket" {
+        return .Reject { status: 400, reason: "missing websocket upgrade" }
+    }
+    let ws_key = headers.get_cloned("sec-websocket-key") ?? ""
+    if ws_key.is_empty() {
+        return .Reject { status: 400, reason: "missing sec-websocket-key" }
+    }
+
+    // Token check via ?token= or Authorization: Bearer <token>
+    let qtok = extract_query_token(target)
+    let auth = headers.get_cloned("authorization") ?? ""
+    let btok = if auth.starts_with("Bearer ") {
+        auth[7..auth.len()].trim().clone()
+    } else {
+        ""
+    }
+    let tok = if !qtok.is_empty() { qtok } else { btok }
+    if expected_token.is_empty() || !constant_time_eq(tok, expected_token) {
+        return .Reject { status: 401, reason: "unauthorized" }
+    }
+
+    // Origin check
+    let origin = headers.get_cloned("origin") ?? ""
+    if !origin_allowed(origin, allow_origins) {
+        return .Reject { status: 403, reason: "origin denied" }
+    }
+
+    .Accept { accept_key: compute_ws_accept(ws_key) }
+}
+
+pub enum WsFrameResult {
+    NeedMore
+    Frame { fin: bool, opcode: u8, payload: Vec<u8>, consumed: u64 }
+    Error { msg: str }
+}
+
+pub const WS_OP_CONT: u8 = 0
+pub const WS_OP_TEXT: u8 = 1
+pub const WS_OP_BINARY: u8 = 2
+pub const WS_OP_CLOSE: u8 = 8
+pub const WS_OP_PING: u8 = 9
+pub const WS_OP_PONG: u8 = 10
+pub const WS_MAX_FRAME_BYTES: u64 = 8_388_608
+
+pub fn decode_client_frame(buf: [u8]) -> WsFrameResult {
+    if buf.len() < 2 {
+        return .NeedMore
+    }
+    let b0 = buf[0]
+    let b1 = buf[1]
+    let fin = (b0 & 0x80) != 0
+    let opcode = b0 & 0x0f
+    if !fin && opcode >= 8 {
+        return .Error { msg: "fragmented control frame unsupported" }
+    }
+    let masked = (b1 & 0x80) != 0
+    if !masked {
+        return .Error { msg: "client frame must be masked" }
+    }
+    let len7 = (b1 & 0x7f).to_u64()
+    let pos: u64 = 2
+    let plen: u64 = if len7 <= 125 {
+        len7
+    } else if len7 == 126 {
+        if buf.len() < 4 {
+            return .NeedMore
+        }
+        let hi = buf[2].to_u64()
+        let lo = buf[3].to_u64()
+        pos = 4
+        (hi << 8) | lo
+    } else {
+        if buf.len() < 10 {
+            return .NeedMore
+        }
+        let acc: u64 = 0
+        for i in 0..8u64 {
+            acc = (acc << 8) | buf[2 + i].to_u64()
+        }
+        pos = 10
+        acc
+    }
+
+    if plen > WS_MAX_FRAME_BYTES {
+        return .Error { msg: "frame exceeds 8MB limit" }
+    }
+    if buf.len() < pos + 4 + plen {
+        return .NeedMore
+    }
+    let m0 = buf[pos + 0]
+    let m1 = buf[pos + 1]
+    let m2 = buf[pos + 2]
+    let m3 = buf[pos + 3]
+    let data_start = pos + 4
+    let payload: Vec<u8> = Vec.with_capacity(plen)
+    for i in 0..plen {
+        let mk = match i & 3 {
+            0 => m0
+            1 => m1
+            2 => m2
+            _ => m3
+        }
+        payload.push(buf[data_start + i] ^ mk)
+    }
+    .Frame { fin, opcode, payload, consumed: data_start + plen }
+}
+
+pub fn encode_server_frame(opcode: u8, payload: [u8]) -> std.bytes.Bytes {
+    let plen = payload.len()
+    let out = std.bytes.Bytes.with_capacity(plen + 10)
+    out.push_byte(0x80 | (opcode & 0x0f))
+    if plen <= 125 {
+        out.push_byte(plen.to_u8())
+    } else if plen <= 65535 {
+        out.push_byte(126)
+        out.push_byte(((plen >> 8) & 0xff).to_u8())
+        out.push_byte((plen & 0xff).to_u8())
+    } else {
+        out.push_byte(127)
+        for i in 0..8u64 {
+            let shift = (7 - i) * 8
+            out.push_byte(((plen >> shift) & 0xff).to_u8())
+        }
+    }
+    out.push_bytes(payload)
+    out
+}

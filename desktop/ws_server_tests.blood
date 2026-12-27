@@ -1,0 +1,42 @@
+namespace gazeward_desktop.ws_server
+
+test "daemon handle_message enforces Standard vs Strict and tracks miss queue" {
+    provide { gw_ort_shim.MockInferenceEngine, std.sys.Clock.Test, std.sys.MemFs } {
+        let state = DaemonState {
+            cfg: gazeward_desktop.config.default_config(),
+            rules: gazeward_desktop.policy.SiteRules.new_seeded(gazeward_desktop.policy.default_sip_key()),
+            tracker: gazeward_desktop.tracker.StreamTracker.new_seeded(gazeward_desktop.policy.default_sip_key(), 2, 5000),
+            ort_handle: 0,
+            active_ep: "mock",
+            token: "tok",
+            data_dir: "data",
+            frames_inferred: 0,
+            allow_origins: [],
+        }
+
+        let pong = handle_message(mut state, "{\"v\":1,\"type\":\"ping\",\"id\":\"1\"}")
+        assert pong.contains("\"pong\"")
+
+        // 1x1 dummy RGB (3 bytes) base64 = "AAEC"
+        let req_std = "{\"v\":1,\"type\":\"infer_frame\",\"id\":\"2\",\"stream_id\":\"s1\",\"domain\":\"example.com\",\"width\":1,\"height\":1,\"rgb_b64\":\"AAEC\"}"
+        let v_std = handle_message(mut state, req_std)
+        let parsed_std = std.json.decode<gazeward_desktop.protocol.VerdictResp>(v_std)?
+        assert parsed_std.regions.len() == 3
+        // class 0 = blur true, class 1 (FM) = blur false in Standard, class 2 (M) = blur false
+        assert parsed_std.regions[0].blur
+        assert !parsed_std.regions[1].blur
+        assert !parsed_std.regions[2].blur
+
+        // Switch to Strict -> class 1 becomes blur true, class 2 stays blur false
+        let _ = handle_message(mut state, "{\"v\":1,\"type\":\"set_mode\",\"id\":\"3\",\"mode\":\"strict\"}")
+        let v_strict = handle_message(mut state, req_std)
+        let parsed_strict = std.json.decode<gazeward_desktop.protocol.VerdictResp>(v_strict)?
+        assert parsed_strict.regions[0].blur
+        assert parsed_strict.regions[1].blur
+        assert !parsed_strict.regions[2].blur
+
+        let fl = handle_message(mut state, "{\"v\":1,\"type\":\"flag_miss\",\"id\":\"4\",\"stream_id\":\"s1\",\"domain\":\"example.com\",\"note\":\"test\"}")
+        assert fl.contains("\"flagged\"")
+        assert state.frames_inferred == 2
+    }
+}

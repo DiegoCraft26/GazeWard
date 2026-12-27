@@ -1,0 +1,179 @@
+namespace gw_ort_shim
+
+@derive(Copy)
+pub struct RawDet {
+    pub x1: f64
+    pub y1: f64
+    pub x2: f64
+    pub y2: f64
+    pub score: f64
+    pub class_id: i32
+}
+
+pub struct InferResult {
+    pub dets: Vec<RawDet>
+    pub infer_ms: f64
+}
+
+pub enum OrtError {
+    OpenFailed { msg: str }
+    InferFailed { msg: str }
+}
+
+extern service OrtC {
+    fn abi_version() -> i32 = "gw_ort_abi_version"
+    fn open(
+        model_path: std.ffi.CStr,
+        dll_dir: std.ffi.CStr,
+        ep_mode: i32,
+        device_id: i32,
+        cpu_threads: i32,
+        mut out_active_ep: [i32],
+    ) -> u64 = "gw_ort_open"
+    fn close(handle: u64) = "gw_ort_close"
+    fn detect_flat(
+        handle: u64,
+        rgb_bytes: [u8],
+        img_w: i32,
+        img_h: i32,
+        score_thresh: f32,
+        max_dets: i32,
+        mut out_boxes6: [f32],
+        mut out_meta: [f64],
+    ) -> i32 = "gw_ort_detect_flat"
+    fn embed_flat(
+        handle: u64,
+        rgb_bytes: [u8],
+        img_w: i32,
+        img_h: i32,
+        mut out_emb: [f32],
+        mut out_meta: [f64],
+    ) -> i32 = "gw_ort_embed_flat"
+    fn last_error_slice(mut out_buf: [u8]) -> i32 = "gw_ort_last_error_slice"
+}
+
+fn read_last_error() -> str needs { OrtC } {
+    let buf: Vec<u8> = Vec.with_capacity(512)
+    for _i in 0..512u64 {
+        buf.push(0)
+    }
+    let n = OrtC.last_error_slice(mut buf.items.slice_mut(0, 512))
+    if n <= 0 {
+        return "unknown ort_shim error"
+    }
+    let len = n.to_u64()
+    std.text.from_utf8_slice(buf.view_of()[0..len]) catch {
+        std.Malformed { .. } => "non-utf8 ort_shim error"
+    }
+}
+
+pub fn abi_version() -> i32 needs { OrtC } {
+    OrtC.abi_version()
+}
+
+pub fn open_session(
+    model_path: str,
+    dll_dir: str,
+    ep_mode: i32,
+    device_id: i32,
+    cpu_threads: i32,
+) -> (u64, i32) needs { OrtC } fails { OrtError } {
+    provide { std.mem.Arena } {
+        let c_model = std.ffi.CStr.from_str(model_path) catch {
+            std.Malformed { .. } => fail .OpenFailed { msg: "model_path contains NUL" }
+        }
+        let c_dll = std.ffi.CStr.from_str(dll_dir) catch {
+            std.Malformed { .. } => fail .OpenFailed { msg: "dll_dir contains NUL" }
+        }
+        let ep_out: Vec<i32> = [0]
+        let handle = OrtC.open(c_model, c_dll, ep_mode, device_id, cpu_threads, mut ep_out.items.slice_mut(0, 1))
+        if handle == 0 {
+            fail .OpenFailed { msg: read_last_error() }
+        }
+        (handle, ep_out[0])
+    }
+}
+
+pub fn close_session(handle: u64) needs { OrtC } {
+    if handle != 0 {
+        OrtC.close(handle)
+    }
+}
+
+pub fn detect_rgb(
+    handle: u64,
+    rgb_bytes: [u8],
+    img_w: i32,
+    img_h: i32,
+    score_thresh: f64,
+    max_dets: i32,
+) -> InferResult needs { OrtC } fails { OrtError } {
+    if max_dets <= 0 {
+        return InferResult { dets: [], infer_ms: 0.0 }
+    }
+    let cap = max_dets.to_u64() * 6
+    let boxes: Vec<f32> = Vec.with_capacity(cap)
+    for _i in 0..cap {
+        boxes.push(0.0)
+    }
+    let meta: Vec<f64> = [0.0]
+    let n = OrtC.detect_flat(
+        handle,
+        rgb_bytes,
+        img_w,
+        img_h,
+        score_thresh.to_f32(),
+        max_dets,
+        mut boxes.items.slice_mut(0, cap),
+        mut meta.items.slice_mut(0, 1),
+    )
+    if n < 0 {
+        fail .InferFailed { msg: read_last_error() }
+    }
+    let dets: Vec<RawDet> = Vec.with_capacity(n.to_u64())
+    for i in 0..n.to_u64() {
+        let base = i * 6
+        dets.push(RawDet {
+            x1: boxes[base + 0].to_f64(),
+            y1: boxes[base + 1].to_f64(),
+            x2: boxes[base + 2].to_f64(),
+            y2: boxes[base + 3].to_f64(),
+            score: boxes[base + 4].to_f64(),
+            class_id: boxes[base + 5].to_i32(),
+        })
+    }
+    InferResult { dets, infer_ms: meta[0] }
+}
+
+pub service InferenceEngine {
+    fn detect(rgb_bytes: [u8], img_w: i32, img_h: i32, score_thresh: f64) -> InferResult fails { OrtError }
+}
+
+pub layer LiveInferenceEngine(handle: u64): InferenceEngine needs { OrtC } {
+    fn detect(rgb_bytes: [u8], img_w: i32, img_h: i32, score_thresh: f64) -> InferResult fails { OrtError } {
+        detect_rgb(handle, rgb_bytes, img_w, img_h, score_thresh, 32)?
+    }
+}
+
+pub layer MockInferenceEngine: InferenceEngine {
+    fn detect(_rgb_bytes: [u8], _img_w: i32, _img_h: i32, _score_thresh: f64) -> InferResult fails { OrtError } {
+        InferResult {
+            dets: [
+                RawDet { x1: 0.1, y1: 0.1, x2: 0.4, y2: 0.9, score: 0.91, class_id: 0 },
+                RawDet { x1: 0.5, y1: 0.1, x2: 0.8, y2: 0.9, score: 0.88, class_id: 1 },
+                RawDet { x1: 0.8, y1: 0.2, x2: 0.98, y2: 0.9, score: 0.95, class_id: 2 },
+            ],
+            infer_ms: 12.5,
+        }
+    }
+}
+
+test "mock inference engine returns all 3 classes" {
+    provide { MockInferenceEngine } {
+        let res = InferenceEngine.detect([], 64, 64, 0.35)?
+        assert res.dets.len() == 3
+        assert res.dets[0].class_id == 0
+        assert res.dets[1].class_id == 1
+        assert res.dets[2].class_id == 2
+    }
+}
