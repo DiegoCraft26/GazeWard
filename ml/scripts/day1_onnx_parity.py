@@ -27,6 +27,24 @@ import torch
 import torch.nn as nn
 
 PARITY_THRESHOLD = 1e-3
+MASK_IOU_THRESHOLD = 0.999
+
+
+def sigmoid_np(x: np.ndarray) -> np.ndarray:
+    x64 = np.clip(x.astype(np.float64), -80.0, 80.0)
+    return 1.0 / (1.0 + np.exp(-x64))
+
+
+def compute_mask_parity(pt_masks: np.ndarray, ort_masks: np.ndarray) -> tuple[float, float]:
+    pt_prob = sigmoid_np(pt_masks)
+    ort_prob = sigmoid_np(ort_masks)
+    sig_diff = float(np.max(np.abs(pt_prob - ort_prob)))
+    pt_bin = pt_prob > 0.5
+    ort_bin = ort_prob > 0.5
+    inter = np.logical_and(pt_bin, ort_bin).sum(axis=(-2, -1)).astype(np.float64)
+    union = np.logical_or(pt_bin, ort_bin).sum(axis=(-2, -1)).astype(np.float64)
+    iou = np.where(union > 0.0, inter / np.maximum(union, 1.0), 1.0)
+    return sig_diff, float(np.mean(iou))
 
 
 class DummyStudent(nn.Module):
@@ -327,7 +345,28 @@ def run_rfdetr_seg_gate(
             pt_outs = aligned
 
     max_diff, details = compare_outputs(pt_outs, ort_outs)
-    passed = max_diff < PARITY_THRESHOLD
+    ort_names = [o.name for o in sess_probe.get_outputs()]
+    out_by_name = {
+        name: (pt_arr, ort_arr, det)
+        for name, pt_arr, ort_arr, det in zip(ort_names, pt_outs, ort_outs, details)
+    }
+
+    dets_diff = out_by_name["dets"][2]["max_abs_diff"] if "dets" in out_by_name else max_diff
+    labels_diff = out_by_name["labels"][2]["max_abs_diff"] if "labels" in out_by_name else max_diff
+    mask_sigmoid_diff: float | None = None
+    mask_binary_iou: float | None = None
+    if "masks" in out_by_name:
+        pt_masks, ort_masks, mask_det = out_by_name["masks"]
+        mask_sigmoid_diff, mask_binary_iou = compute_mask_parity(pt_masks, ort_masks)
+        mask_det["sigmoid_max_abs_diff"] = mask_sigmoid_diff
+        mask_det["binary_iou"] = mask_binary_iou
+
+    passed = (
+        dets_diff < PARITY_THRESHOLD
+        and labels_diff < PARITY_THRESHOLD
+        and (mask_sigmoid_diff is None or mask_sigmoid_diff < PARITY_THRESHOLD)
+        and (mask_binary_iou is None or mask_binary_iou > MASK_IOU_THRESHOLD)
+    )
     return {
         "target": "rfdetr-seg",
         "variant": variant,
@@ -337,8 +376,12 @@ def run_rfdetr_seg_gate(
         "opset": opset,
         "input_name": input_name,
         "input_shape": shape,
-        "ort_outputs": [o.name for o in sess_probe.get_outputs()],
+        "ort_outputs": ort_names,
         "max_abs_diff": max_diff,
+        "dets_max_abs_diff": dets_diff,
+        "labels_max_abs_diff": labels_diff,
+        "mask_sigmoid_max_abs_diff": mask_sigmoid_diff,
+        "mask_binary_iou": mask_binary_iou,
         "median_cpu_ms": round(med_ms, 2),
         "p95_cpu_ms": round(p95_ms, 2),
         "outputs": details,

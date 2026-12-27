@@ -5,17 +5,17 @@ Update this file after every meaningful implementation change with the current d
 ## Project status
 
 - Status: In progress
-- Last updated: 2026-12-27 15:18
+- Last updated: 2026-12-27 15:44
 
 Valid statuses are `Template (uninitialized)`, `Initialized, awaiting approval`, `In progress`, `Paused`, and `Complete`.
 
 ## Current phase
 
-- **Unit 1 COMPLETE** (local Windows setup + Colab Day-1 ONNX export & ORT CPU parity gate verified on `d13e14f15@gmail.com` for 0.06 CU; 199.91 CU remaining). Ready for **Unit 2** (Colab pseudo-labeling) or optional Day-1 follow-up (`RFDETRSegNano` / INT8 / OpenVINO local latency check) and deciding on Clang + MSVC Build Tools install on `I:\Development\GazeWard\data\toolchains\`.
+- **Units 1 & 1.5 COMPLETE** (`199.91 CU` remaining, `0` active assignments). Ready for **Unit 2** (`SAM 3.1` + `Qwen3.5-27B` pilot pseudo-labeling on Colab `d13e14f15@gmail.com`).
 
 ## Current goal
 
-- Confirm `WardDet` backbone sizing (`RFDETRSegNano` vs `RFDETRSegSmall` + INT8/OpenVINO/DirectML) based on real i5-10400 benchmarks, then start Unit 2 (`SAM 3.1` + `Qwen3.5-27B` pseudo-labeling on Colab `d13e14f15@gmail.com`).
+- Collect `HF_TOKEN` (after user accepts gates for `facebook/sam3`, `facebook/sam3.1`, and `facebook/dinov3-convnext-tiny-pretrain-lvd1689m`), then run the Unit 2 `~2k–5k` diverse pilot pseudo-labeling batch on Colab G4/A100 and audit masks/tags in `ego-browser`.
 
 ## Completed
 
@@ -45,10 +45,22 @@ Valid statuses are `Template (uninitialized)`, `Initialized, awaiting approval`,
     - `dummy_smoke_test.onnx` (`1,028` params, `1×3×512×512`): `max_abs_diff = 4.17e-7` (**PASS**), i5-10400 med `2.7 ms` (374.6 FPS).
     - `dinov3_convnext_tiny_tracker.onnx` (`convnext_tiny.dinov3_lvd1689m`, `27.82M` params, `106.0 MB`, `1×3×256×256`): `max_abs_diff = 3.81e-6` (**PASS**), i5-10400 med `73.1 ms` (13.7 FPS).
     - `rfdetr-seg-small.onnx` (`RFDETRSegSmall`, `33.71M` params, `117.7 MB`, `1×3×384×384`): `dets` `max_abs_diff = 2.86e-5` (**PASS**), `labels` `3.48e-4` (**PASS**), raw unbounded `masks` logits `2.09e-3` (minor FP32 export drift on 100×96×96 logits), i5-10400 FP32 ORT CPU med `425.1 ms` (2.4 FPS). Combined student size = `61.53M` params (inside 45M–65M budget).
+- **2026-12-27 | Unit 1.5 Local EP & INT8 Speed Gate (`199.91 CU` remaining, `0` active assignments):**
+  - Updated [day1_onnx_parity.py](file:///I:/Development/GazeWard/ml/scripts/day1_onnx_parity.py) to check `mask_sigmoid_max_abs_diff < 1e-3` and `mask_binary_iou > 0.999` alongside `dets`/`labels` diffs.
+  - Exported `RFDETRSegNano` (`33,577,475` params, `117.1 MB`, `1×3×312×312`, opset 17) on Colab T4 (`unit15`, stopped immediately): `dets = 9.08e-5`, `labels = 3.55e-4`, `mask_sigmoid = 2.75e-4`, `mask_binary_iou = 1.0` (**PASS**).
+  - Created isolated Python 3.12 venvs under gitignored `I:\Development\GazeWard\data\venvs\` (`ort-openvino`: `onnxruntime 1.32.0` + `onnxruntime-ep-openvino 1.9.0`; `ort-directml`: `onnxruntime-directml 1.24.4`).
+  - Added [bench_local_ep.py](file:///I:/Development/GazeWard/ml/scripts/bench_local_ep.py) (quantization, multi-EP benchmarking with DXGI adapter enumeration, parity vs CPU FP32 reference, SVG/HTML report).
+  - **Key Local Hardware Results (median ms; FP32 vs uncalibrated dynamic QUInt8 `MatMul/Gemm`):**
+    - **DirectML (`AMD Radeon RX 5500 XT`, `onnxruntime-directml 1.24.4`):** `rfdetr-seg-nano` FP32 = **`55.33 ms` (18.07 FPS, IoU `0.9707`)**; `rfdetr-seg-small` FP32 = **`74.50 ms` (13.42 FPS, IoU `0.9086`, top-10 `0.9705`)**; `dinov3_convnext_tiny_tracker` FP32 = **`10.30 ms` (97.12 FPS, `cos = 1.000000`)**. Combined FP32: **Nano+Tracker = `65.6 ms` (15.2 FPS)**, **Small+Tracker = `84.8 ms` (11.8 FPS)** — both well under `150 ms`!
+    - **OpenVINO CPU (`i5-10400`, `onnxruntime-ep-openvino 1.9.0`):** `rfdetr-seg-nano` FP32 = **`180.50 ms` (5.54 FPS, IoU `1.0000`, top-10 `0.9999`)**; `rfdetr-seg-small` FP32 = `271.46 ms` (3.68 FPS, IoU `0.9839`, top-10 `0.9984`); `dinov3` FP32 = **`37.87 ms` (26.40 FPS, `cos = 1.000000`)**. Best exact-parity CPU fallback.
+    - **ORT CPU (`threads=8`):** `nano` FP32 = `264.06 ms`, `small` FP32 = `375.03 ms`, `dinov3` FP32 = `72.78 ms` (int8 = `48.12 ms`, `cos = 1.000000`).
+    - **Rejected options:** Uncalibrated dynamic QUInt8 dropped detector mask IoU to `0.61–0.73` (`top10 = 0.34–0.53`) and ran slower on OpenVINO/DirectML; OpenVINO GPU (`Intel UHD 630`) drifted (`0.68–0.82` IoU) and was slower than OpenVINO CPU (`247.5 ms` Nano, `5.4–12.8 s` INT8).
+  - **Locked-in recommendation:** Train FP32 student (**`RFDETRSegSmall` 384×384** or **`RFDETRSegNano` 312×312** — evaluate accuracy/recall in Unit 3), target **DirectML 1.24.4 (RX 5500 XT)** once real-image IoU parity passes in Unit 3, and keep **OpenVINO CPU FP32** as exact-parity fallback. Only use calibrated QDQ INT8 if tested on real images in Unit 3.
+  - Visually verified `unit15_benchmark_report.html` in `ego-browser` and uploaded `local_ep_benchmark.json` + `unit15_benchmark_report.html` to `d13e14f15@gmail.com` Drive `GazeWard/eval/`.
 
 ## In progress
 
-- Unit 1 complete; awaiting user answers on (1) `RFDETRSegNano` + INT8/OpenVINO/DirectML speed check vs moving straight to Unit 2 pseudo-labeling, (2) installing LLVM Clang + VS Build Tools under `I:\Development\GazeWard\data\toolchains\` now vs waiting for Unit 4, and (3) whether to commit Unit 1 Day-1 changes (`ml/scripts/day1_onnx_parity.py` + `context/progress-tracker.md`).
+- Finishing Unit 1.5 auto-commit on `main`. Next: Unit 2 (`SAM 3.1` + `Qwen3.5-27B` pilot pseudo-labeling on Colab `d13e14f15@gmail.com`) once `HF_TOKEN` is supplied via `request_secret` and HF gates are accepted.
 
 ## Next up
 
@@ -93,6 +105,7 @@ Valid statuses are `Template (uninitialized)`, `Initialized, awaiting approval`,
 - `google-colab-cli` v0.8.1 (`https://github.com/googlecolab/google-colab-cli`, local `colab skill`, `colab help run`, and `colab_cli/auth.py` bundled `oauth_config.json` remote copy-paste OAuth2 flow).
 - `roboflow/rf-detr` Context7 `/roboflow/rf-detr`: `RFDETRSegNano` / `RFDETRSegSmall` / `RFDETRSegMedium` constructors and `model.export(output_dir=..., opset_version=17, batch_size=1)` (`simplify`/`force` deprecated no-ops).
 - `timm` DINOv3 ConvNeXt-Tiny identifier: `convnext_tiny.dinov3_lvd1689m` (`pretrained=False` for Day-1 random-weight smoke test; pretrained weights on `facebook/dinov3-convnext-tiny-pretrain-lvd1689m` are gated on Hugging Face).
+- Local EP packages verified (2026-12-27): `onnx 1.24.0`, `onnxruntime 1.32.0`, `onnxruntime-ep-openvino 1.9.0` (plugin EP via `ort.register_execution_provider_library` + `ov_device`=`CPU`|`GPU.0`), `onnxruntime-directml 1.24.4` (`DmlExecutionProvider` with `enable_mem_pattern=False`, `ORT_SEQUENTIAL`).
 
 ## Session notes
 
