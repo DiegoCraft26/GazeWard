@@ -1,4 +1,6 @@
 import type { MediaSlot } from "../shared/state_machine";
+import { getMediaNaturalSize } from "./capture";
+import { projectNormalizedBox } from "./projection";
 
 type MediaEl = HTMLImageElement | HTMLVideoElement;
 
@@ -210,10 +212,15 @@ export class MediaOverlayManager {
     entry.container.style.width = `${rect.width}px`;
     entry.container.style.height = `${rect.height}px`;
 
+    const nat = getMediaNaturalSize(el);
+    const cs = window.getComputedStyle(el);
+    const objectFit = cs.objectFit || "fill";
+    const objectPosition = cs.objectPosition || "50% 50%";
+
     const key =
       slot.state === "placeholder"
         ? "placeholder"
-        : `masked:${slot.regions
+        : `masked:${objectFit}:${objectPosition}:${Math.round(rect.width)}x${Math.round(rect.height)}:${slot.regions
             .filter((r) => r.blur)
             .map(
               (r) =>
@@ -255,19 +262,23 @@ export class MediaOverlayManager {
 
     for (const r of slot.regions) {
       if (!r.blur) continue;
+      const proj = projectNormalizedBox(
+        { x1: r.x1, y1: r.y1, x2: r.x2, y2: r.y2 },
+        nat.width,
+        nat.height,
+        rect.width,
+        rect.height,
+        objectFit,
+        objectPosition,
+      );
+      if (!proj) continue;
       const box = document.createElement("div");
       box.className = "gw-mask";
       box.setAttribute("data-gw-track", String(r.track_id));
-      const leftPct = Math.max(0, Math.min(100, r.x1 * 100));
-      const topPct = Math.max(0, Math.min(100, r.y1 * 100));
-      const widthPct = Math.max(
-        0,
-        Math.min(100 - leftPct, (r.x2 - r.x1) * 100),
-      );
-      const heightPct = Math.max(
-        0,
-        Math.min(100 - topPct, (r.y2 - r.y1) * 100),
-      );
+      const leftPct = proj.x1 * 100;
+      const topPct = proj.y1 * 100;
+      const widthPct = (proj.x2 - proj.x1) * 100;
+      const heightPct = (proj.y2 - proj.y1) * 100;
       box.style.left = `${leftPct}%`;
       box.style.top = `${topPct}%`;
       box.style.width = `${widthPct}%`;

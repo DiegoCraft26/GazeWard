@@ -27,7 +27,7 @@ pub enum OverlayError {
     InvalidArg { msg: str }
 }
 
-extern service Win32OverlayC {
+shareable extern service Win32OverlayC {
     fn abi_version() -> i32 = "gw_ov_abi_version"
     fn create() -> u64 = "gw_ov_create"
     fn destroy(handle: u64) = "gw_ov_destroy"
@@ -103,7 +103,7 @@ pub fn verify_affinity(handle: u64) -> bool needs { Win32OverlayC } {
     handle != 0 && Win32OverlayC.verify_affinity(handle) == 1
 }
 
-pub service DesktopOverlay {
+pub shareable service DesktopOverlay {
     fn poll_foreground(handle: u64) -> Option<ForegroundWindow>
     fn capture_rect_rgb(handle: u64, rect: ScreenRect, max_side: i32) -> CaptureFrame fails { OverlayError }
     fn render_masks(handle: u64, rect: ScreenRect, boxes4: [f32], blur_radius: i32) fails { OverlayError }

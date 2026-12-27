@@ -20,7 +20,7 @@ pub enum OrtError {
     InferFailed { msg: str }
 }
 
-extern service OrtC {
+shareable extern service OrtC {
     fn abi_version() -> i32 = "gw_ort_abi_version"
     fn open(
         model_path: std.ffi.CStr,
@@ -145,7 +145,7 @@ pub fn detect_rgb(
     InferResult { dets, infer_ms: meta[0] }
 }
 
-pub service InferenceEngine {
+pub shareable service InferenceEngine {
     fn detect(rgb_bytes: [u8], img_w: i32, img_h: i32, score_thresh: f64) -> InferResult fails { OrtError }
 }
 

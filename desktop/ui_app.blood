@@ -41,6 +41,7 @@ pub enum UiMsg {
     RestoreDefaultExes
     RefreshReviewQueue
     DeleteReviewItem(u64)
+    SyncTelemetry
     Quit
 }
 
@@ -51,6 +52,7 @@ pub enum UiAction {
     FlagMissNow
     DeleteReview { id: str }
     RefreshQueue
+    SyncNow
     Quit
 }
 
@@ -226,6 +228,7 @@ pub fn apply_ui_msg(mut s: UiState, move msg: UiMsg) -> UiAction {
             let id = s.review_items[idx].id.clone()
             .DeleteReview { id }
         }
+        .SyncTelemetry => .SyncNow
         .Quit => .Quit
     }
 }
@@ -460,7 +463,10 @@ fn draw_diagnostics(s: UiState, mut v: ui.View<UiMsg>, pal: gazeward_desktop.ui_
 
             // 1. Live telemetry strip
             v.col("tel_card", ui.Box { style: card_st, gap: 8.0 }) { mut v =>
-                v.text("tel_hdr", "Live Telemetry", section_st)
+                v.row("tel_hdr_r", ui.Box { gap: 8.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+                    v.text("tel_hdr", "Live Telemetry", section_st)
+                    v.button_styled("tel_ref", "Refresh Telemetry", btn_st, .SyncTelemetry)
+                }
                 v.row("tel_grid", ui.Box { gap: 8.0 }) { mut v =>
                     let fps_val = if s.last_infer_ms > 0.1 { 1000.0 / s.last_infer_ms } else { 0.0 }
                     v.col("t_ep", ui.Box { style: stat_st, gap: 2.0 }) { mut v =>

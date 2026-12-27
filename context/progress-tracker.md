@@ -4,18 +4,18 @@ Update this file after every meaningful implementation change with the current d
 
 ## Project status
 
-- Status: In progress
-- Last updated: 2026-12-28 00:46
+- Status: Complete
+- Last updated: 2026-12-28 00:52
 
 Valid statuses are `Template (uninitialized)`, `Initialized, awaiting approval`, `In progress`, `Paused`, and `Complete`.
 
 ## Current phase
 
-- **Units 1, 1.5, 2, 3, 4, 5 & 6 COMPLETE** (`190.85 CU` remaining, `0` active assignments, `9.12 CU` total spent across Units 1–3). Portable `LLVM 22.1.0` + `xwin 0.10.0` toolchain on `I:`, C11 `ffi/ort_shim`, C11 `ffi/win32_overlay` (multi-monitor DXGI Desktop Duplication + `WDA_EXCLUDEFROMCAPTURE` + Gaussian blur overlay), dual-mode Blood `pkg/ui` desktop app + daemon (`gazeward-daemon.exe`, `19/19` native tests, real D3D12 Normal & Diagnostics windows visually verified on RX 5500 XT), and MV3 browser extension (`extension/dist/`, `12/12` `bun test`) are complete and committed.
+- **Units 1, 1.5, 2, 3, 4, 5, 6 & 7 COMPLETE (v1 ready).** `190.85 CU` Colab balance preserved (`0` active assignments, `0.00/hr`, `9.12 CU` spent across Units 1–3) for real Wave 2 retraining once daily browsing misses accumulate in `data/review_queue/`.
 
 ## Current goal
 
-- Begin **Unit 7**: mine flagged failures from real usage + noted Unit 2/3/5 edge cases, polish `object-fit: cover` mask projection, run Wave 2 Colab hard-negative retraining for `WardDet` v2.1 (if desired / within CU budget), and verify all v1 success criteria.
+- v1 complete across all 4 success criteria. Ready for daily Windows 11 use via `scripts/launch-gazeward.ps1` + unpacked Edge extension `extension/dist/`.
 
 ## Completed
 
@@ -148,14 +148,31 @@ Valid statuses are `Template (uninitialized)`, `Initialized, awaiting approval`,
     - `blood check --all-errors` (`ok: check`), `blood lint` (`0` findings in GazeWard code), `blood test` native (**`19/19 passed, 0 failed`**), `blood build gazeward_desktop.main --release` (`ok: built` linking all 13 `pkg/ui` C sources + `ort_shim` + `win32_overlay` with portable LLVM 22.1.0 + `xwin`), `--self-test` -> **`SELF_TEST_OK abi=1 active_ep=directml overlay_affinity=1`**.
     - Captured real native D3D12 windows on RX 5500 XT via `PrintWindow(PW_RENDERFULLCONTENT)` (`data/tmp/capture_ui.py`) and visually inspected via `read_file`: **`desktop_normal.png` (`436x479`)** shows crisp dark header, `Active` pill, `Diagnostics`, `Strict`/`Standard` teal pill switch, `Pause (Ctrl+Alt+P)`, `Flag Miss`, `EP: directml`, `Overlay: Off`; **`desktop_diagnostics.png` (`876x699`)** shows `Live Telemetry`, green `WDA_EXCLUDEFROMCAPTURE: verified`, `DirectML` parity note, `Engine Controls`, `Site Rules`, `Overlay Apps`, and the real Unit 5 flagged item (`miss_37449296 | feed.example | Mode.Strict`) in `Review Queue`.
     - **`UNIT6_REGRESSION_PASS`** (`data/ego/round-23.mjs` against newly built `--headless` daemon with fresh `Standard` `data/unit6_test/daemon_data`).
+- **2026-12-28 | Unit 7 Complete — Single-Binary UI+Daemon Concurrency, `object-fit` Projection, Wave 2 Mining & v1 Acceptance:**
+  - **Extension `object-fit` projection (`extension/src/content/projection.ts`, wired into `overlay.ts`, `tests/projection.test.ts`):** Exact CSS replaced-element geometry for `fill`, `cover`, `contain`, `scale-down`, `none`, and `object-position` keywords/percentages, returning `null` when clipped outside view. Extension gates: `bun run typecheck` (`0` errors), `bun run lint` (`0` errors/warnings across `22` files), `bun test` (**`16 pass, 0 fail, 66 expect()`**), `bun run build` (`extension/dist/` ok).
+  - **Single-binary simultaneous UI + WS daemon + overlay worker (Invariants #1 & #6):**
+    - Marked `OrtC`, `InferenceEngine`, `Win32OverlayC`, and `DesktopOverlay` `shareable` in `ffi/ort_shim/mod.blood` and `ffi/win32_overlay/mod.blood`.
+    - Added `SharedRuntime`, non-blocking `accept_nonblocking` / `recv_upto` `WouldBlock` loop, live config-rev sync, telemetry push, and overlay cadence stepping in `desktop/ws_server.blood` (`serve_loopback_shared`).
+    - Added `UiMsg.SyncTelemetry` + `Refresh Telemetry` button in `desktop/ui_app.blood` and wired `std.tasks.PoolTasks` + `scope`/`fork` + `Shared<Mutex<SharedRuntime>>` in `desktop/main.blood` (clean `stop = true` + `Task.join_ok` shutdown on UI exit).
+    - Blood gates: `blood check --all-errors` (`ok: check`), `blood lint` (`0` findings in GazeWard code), `blood test` native (**`19/19 passed`**), `blood build --release` (`ok: built`), `--self-test` (`SELF_TEST_OK abi=1 active_ep=directml overlay_affinity=1`).
+  - **Wave 2 mining & dataset curation (`ml/scripts/unit7_wave2_mine.py`, `ml/tests/test_unit7_wave2.py`):**
+    - Deduplicates `miss_*.json` across multiple `review_queue/` folders (preferring entries with frame bytes, skipping corrupt JSON), emits `wave2_queue.jsonl` + `wave2_mining_report.json`, and builds a non-destructive curated Wave 2 train manifest (`--fix-train-coco`).
+    - Ran against real queues + Unit 2 train split: mined `2` unique misses (`1` with RGB bytes, `1` metadata-only, `0` corrupt) and flipped all `3` audited dual-box saree `FM -> FNM` items (`sa_000162`, `sa_000308`, `sa_000833`; class `0`: `2562 -> 2565`, class `1`: `1036 -> 1033`) into `data/wave2_export/train_annotations_wave2.coco.json` (original Unit 2 splits & held-out `test/` untouched). `pytest ml/tests/ -q` -> **`16 passed`**.
+  - **Turnkey launcher & docs:** Created [launch-gazeward.ps1](file:///I:/Development/GazeWard/scripts/launch-gazeward.ps1) (`-Headless`, `-Diagnostics`, `-Port`, `-DataDir`, `-Rebuild`) and root [README.md](file:///I:/Development/GazeWard/README.md).
+  - **Final v1 acceptance checks (all 4 success criteria PASS):**
+    1. `WardDet v1.0.0` (`61.22M` params, opset 17 FP32) SHA-256 verified, schema-validated, PyTorch-vs-ORT CPU parity & DirectML RX 5500 XT eval passed (`75.7–77.0 ms` det, `10.5–10.7 ms` tracker), `--self-test` `SELF_TEST_OK abi=1 active_ep=directml overlay_affinity=1`.
+    2. Simultaneous single-binary test (`gazeward-daemon.exe --ui --diagnostics --allow-local-test-origin` + `data/ego/round-24.mjs`): **`UNIT7_SIMULTANEOUS_E2E_PASS`** — `abaya` projected mask covers head-to-hem (`top: 0%`, `height: 100%`, `left: 29.921%`, `width: 31.1397%`, `maxDeltaPx=0`) in `data/unit7_test/ext_strict_projected.png`, `Flag Miss` queued `miss_38816493.{bin,json}`, and `desktop_live_simultaneous.png` (`876x699`) confirmed native D3D12 `pkg/ui` ran cleanly concurrently. Unit 5 offline fail-closed placeholder + one-click `Reveal` also verified (`UNIT5_OFFLINE_PASS`).
+    3. `win32_overlay_smoke.exe` -> **`WIN32_OVERLAY_SMOKE_PASS`** (`affinity_wda_exclude=1` before & after show, real multi-monitor DXGI capture `384x198`, `mean=226.96`, zero yellow border).
+    4. Normal view minimal, Diagnostics shows telemetry / `Refresh Telemetry` / `WDA_EXCLUDEFROMCAPTURE: verified` / rule manager / review queue feeding Wave 2 mining (`data/wave2_export/`).
 
 ## In progress
 
-- Handing back to planning model to start **Unit 7** (Wave 2 hard-negative mining / retraining / polish & v1 final verification).
+- None (v1 complete).
 
 ## Next up
 
-1. **Unit 7 (Next).** Mine flagged failures from real Edge/VLC usage (plus noted edge cases: 3 dual-box saree `FM` items, `coco_p_val_000071.jpg` feet-behind-donuts, tiny sunset silhouette `anime_female_000064.jpg`, `object-fit: cover` mask crop projection in `extension/src/content/overlay.ts`), run Wave 2 Colab hard-negative retraining for `WardDet` v2.1, and verify all v1 success criteria.
+- Daily Windows 11 usage via `.\scripts\launch-gazeward.ps1` + load `extension\dist\` unpacked in Edge.
+- When real-world misses accumulate in `data/review_queue/`, run `ml/scripts/unit7_wave2_mine.py` and retrain `WardDet` v2.1 on Colab using the remaining `190.85 CU` balance.
 
 ## Open questions
 
@@ -193,6 +210,7 @@ Valid statuses are `Template (uninitialized)`, `Initialized, awaiting approval`,
 - Unit 4 toolchain & Blood `v0.0.22` verified (2026-12-28): `llvmorg-22.1.0` (`LLVM-22.1.0-win64.exe`), `xwin 0.10.0` (MSVC CRT `14.44.17.14` + Win11 SDK `10.0.26100`), Blood `share/blood/skill/references/language.md`, `blood guide effects`, `blood build --help`, `blood show --docs std.crypto.SipKey`, `blood show --sig std.sys.Fs.exists std.sys.Fs.write_atomic std.sys.Net.send std.sys.Net.recv_upto std.num.parse_u64 std.bytes.Bytes.to_str`, `blood map --sig std/crypto/siphash.blood`.
 - Unit 5 Chrome MV3 & Bun `1.5.0` verified (2026-12-28): Context7 `/websites/developer_chrome_extensions` (MV3 service worker WebSocket 20s keepalive ping) & `/websites/developer_chrome_extensions_reference_manifest` (`run_at: "document_start"`, `world: "ISOLATED"`, `background.type: "module"`, `action.default_popup`); local `bun build --help`, `bun test --help`, `@biomejs/biome@2.6.12`, `typescript@7.1.2`, `@types/bun@1.5.0`, `@types/chrome@0.3.10`.
 - Unit 6 Blood `pkg/ui` & WinSDK DXGI/D2D1 verified (2026-12-28): `blood guide ui`, `blood guide ffi`, `blood guide packages`, `share/blood/skill/pkg.sig` (`ui.app.run`, `ui.Box`, `ui.Style`, `ui.Color`, `ui.View`, `ui.Scene.step_outline_with`, `ui.FakeShell`, `ui.OutlineText`), `blood show --sig std.sys.Fs` (`list`, `remove`), `blood show --docs std.sys.DirEntry`, Win11 SDK `10.0.26100` (`dxgi1_2.h` `COBJMACROS`, `d3d11.h` `COBJMACROS`, `d2d1.h` `D2D_USE_C_DEFINITIONS` / `D2D1CreateFactory`).
+- Unit 7 Blood concurrency verified (2026-12-28): `share/blood/skill/examples/concurrency.blood` (`std.tasks.PoolTasks`, `scope`, `fork`, `shareable extern service`, `std.tasks.Task.join_ok`), `blood show --sig std.sys.Net` (`accept_nonblocking`, `set_nonblocking`), `blood show --sig std.sync.Shared std.sync.Mutex`.
 
 ## Session notes
 

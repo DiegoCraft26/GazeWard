@@ -1,5 +1,16 @@
 namespace gazeward_desktop.ws_server
 
+pub struct SharedRuntime {
+    pub cfg: gazeward_desktop.config.Config
+    pub cfg_rev: u64 = 0
+    pub frames_inferred: u64 = 0
+    pub last_infer_ms: f64 = 0.0
+    pub active_streams: u64 = 0
+    pub active_target: str = ""
+    pub active_ep: str = "cpu"
+    pub stop: bool = false
+}
+
 pub struct DaemonState {
     pub cfg: gazeward_desktop.config.Config
     pub rules: gazeward_desktop.policy.SiteRules
@@ -9,6 +20,7 @@ pub struct DaemonState {
     pub token: str
     pub data_dir: str
     pub frames_inferred: u64
+    pub last_infer_ms: f64 = 0.0
     pub allow_origins: Vec<str>
 }
 
@@ -218,6 +230,7 @@ pub fn handle_message(mut state: DaemonState, raw_text: str) -> str needs { gw_o
                 gw_ort_shim.OrtError.OpenFailed { msg } => return err_json(req.id, "infer_error", msg)
             }
             state.frames_inferred += 1
+            state.last_infer_ms = res.infer_ms
             let track_inputs: Vec<gazeward_desktop.tracker.TrackInput> = Vec.with_capacity(res.dets.len())
             for i in 0..res.dets.len() {
                 let d = res.dets[i]
@@ -418,6 +431,283 @@ pub fn serve_loopback(mut state: DaemonState, port: u16) needs { std.sys.Net, gw
             std.sys.IoError { .. } => continue(true)
         }
         handle_client(client, mut state)
+        std.sys.Net.close_quiet(move client)
+        continue(true)
+    }
+}
+
+fn sync_from_bridge(
+    mut state: DaemonState,
+    bridge: view std.sync.Shared<std.sync.Mutex<SharedRuntime>>,
+    mut last_cfg_rev: u64,
+) -> bool {
+    let should_stop = false
+    let updated: Option<gazeward_desktop.config.Config> = std.sync.Shared.with_mutex(bridge) { mut rt =>
+        should_stop = rt.stop
+        if rt.cfg_rev != last_cfg_rev {
+            last_cfg_rev = rt.cfg_rev
+            .Some(rt.cfg.clone())
+        } else {
+            .None
+        }
+    }
+    if updated is .Some(next_cfg) {
+        state.cfg = next_cfg
+        let fresh_rules = gazeward_desktop.policy.SiteRules.new_seeded(gazeward_desktop.policy.default_sip_key())
+        for i in 0..state.cfg.site_rules.len() {
+            let e = state.cfg.site_rules[i]
+            fresh_rules.set(e.domain, e.action)
+        }
+        state.rules = fresh_rules
+    }
+    should_stop
+}
+
+fn push_to_bridge(
+    state: DaemonState,
+    bridge: view std.sync.Shared<std.sync.Mutex<SharedRuntime>>,
+    active_target: str,
+) {
+    let streams = state.tracker.active_stream_count()
+    std.sync.Shared.with_mutex(bridge) { mut rt =>
+        rt.frames_inferred = state.frames_inferred
+        rt.last_infer_ms = state.last_infer_ms
+        rt.active_streams = streams
+        rt.active_ep = state.active_ep.clone()
+        if !active_target.is_empty() {
+            rt.active_target = active_target.clone()
+        }
+    }
+}
+
+fn maybe_step_overlay(
+    mut state: DaemonState,
+    ov_handle: u64,
+    mut ov_rt: gazeward_desktop.overlay_ctrl.OverlayRuntime,
+    mut last_ov_ms: u64,
+    bridge: view std.sync.Shared<std.sync.Mutex<SharedRuntime>>,
+) needs { gw_win32_overlay.DesktopOverlay, gw_ort_shim.InferenceEngine, std.sys.Clock } {
+    let now_ms = std.sys.Clock.now() / 1_000_000u64
+    let fps = if state.cfg.overlay_fps_cap > 0 { state.cfg.overlay_fps_cap } else { 1 }
+    let min_gap = 1000u64 / fps.to_u64()
+    if now_ms < last_ov_ms + min_gap {
+        return
+    }
+    last_ov_ms = now_ms
+    let _out = ov_rt.step(ov_handle, state.cfg, mut state.tracker, now_ms)
+    if !ov_rt.active_exe.is_empty() {
+        push_to_bridge(state, bridge, "Overlay: ${ov_rt.active_exe}")
+    }
+}
+
+fn read_http_head_nb(
+    fd: std.os.Fd,
+    bridge: view std.sync.Shared<std.sync.Mutex<SharedRuntime>>,
+) -> Option<str> needs { std.sys.Net, std.sys.Clock } {
+    let buf = std.bytes.Bytes.with_capacity(4096)
+    loop (iters: u64 = 0) {
+        if iters > 200 || buf.len() > 16384 {
+            return .None
+        }
+        let stopped = std.sync.Shared.with_mutex(bridge) { mut rt => rt.stop }
+        if stopped {
+            return .None
+        }
+        let n = std.sys.Net.recv_upto(fd, mut buf, 4096) catch {
+            e => {
+                if e.kind is .WouldBlock {
+                    std.sys.Clock.sleep(std.time.millis(10))
+                    continue(iters + 1)
+                }
+                return .None
+            }
+        }
+        if n == 0 {
+            return .None
+        }
+        let s = buf.to_str() catch { std.Malformed { .. } => return .None }
+        if s.contains("\r\n\r\n") {
+            return .Some(s)
+        }
+        continue(iters + 1)
+    }
+}
+
+fn handle_client_shared(
+    fd: std.os.Fd,
+    mut state: DaemonState,
+    ov_handle: u64,
+    mut ov_rt: gazeward_desktop.overlay_ctrl.OverlayRuntime,
+    mut last_cfg_rev: u64,
+    mut last_ov_ms: u64,
+    bridge: view std.sync.Shared<std.sync.Mutex<SharedRuntime>>,
+) needs { std.sys.Net, gw_ort_shim.InferenceEngine, gw_win32_overlay.DesktopOverlay, std.sys.Clock, std.sys.Fs } {
+    let _nb = try {
+        std.sys.Net.set_nonblocking(fd, true)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    let raw_head = match read_http_head_nb(fd, bridge) {
+        .Some(h) => h
+        .None => return
+    }
+    match gazeward_desktop.protocol.validate_upgrade_request(raw_head, state.token, state.allow_origins.view_of()) {
+        .Health => {
+            send_http_health(fd, state)
+            return
+        }
+        .Reject { status, reason } => {
+            send_http_err(fd, status, reason)
+            return
+        }
+        .Accept { accept_key } => {
+            let resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept_key\r\n\r\n"
+            if !try_send(fd, resp) {
+                return
+            }
+        }
+    }
+
+    let rx: Vec<u8> = Vec.with_capacity(65536)
+    let tmp = std.bytes.Bytes.with_capacity(65536)
+    let frag_buf: Vec<u8> = Vec.with_capacity(0)
+    let in_frag = false
+    loop (active: bool = true) {
+        if !active {
+            break
+        }
+        if sync_from_bridge(mut state, bridge, mut last_cfg_rev) {
+            break
+        }
+        let parsed = gazeward_desktop.protocol.decode_client_frame(rx.view_of())
+        match parsed {
+            .Frame { fin, opcode, payload, consumed } => {
+                let rem = rx.len() - consumed
+                let tail: Vec<u8> = Vec.with_capacity(rem)
+                for i in 0..rem {
+                    tail.push(rx[consumed + i])
+                }
+                rx.clear()
+                for i in 0..tail.len() {
+                    rx.push(tail[i])
+                }
+
+                if opcode == gazeward_desktop.protocol.WS_OP_CLOSE {
+                    let close_f = gazeward_desktop.protocol.encode_server_frame(gazeward_desktop.protocol.WS_OP_CLOSE, [])
+                    let _ = try_send(fd, close_f.view_of())
+                    break
+                } else if opcode == gazeward_desktop.protocol.WS_OP_PING {
+                    let pong_f = gazeward_desktop.protocol.encode_server_frame(gazeward_desktop.protocol.WS_OP_PONG, payload.view_of())
+                    if !try_send(fd, pong_f.view_of()) {
+                        break
+                    }
+                } else if opcode == gazeward_desktop.protocol.WS_OP_TEXT {
+                    if fin {
+                        in_frag = false
+                        frag_buf.clear()
+                        let ok = process_text_payload(fd, mut state, payload.view_of())
+                        push_to_bridge(state, bridge, "Browser WS connected")
+                        if !ok {
+                            break
+                        }
+                    } else {
+                        in_frag = true
+                        frag_buf.clear()
+                        for i in 0..payload.len() {
+                            frag_buf.push(payload[i])
+                        }
+                    }
+                } else if opcode == gazeward_desktop.protocol.WS_OP_CONT {
+                    if !in_frag {
+                        let _ = try_send_ws_text(fd, err_json("", "ws_error", "unexpected continuation frame"))
+                        break
+                    }
+                    if frag_buf.len() + payload.len() > gazeward_desktop.protocol.WS_MAX_FRAME_BYTES {
+                        let _ = try_send_ws_text(fd, err_json("", "ws_error", "message exceeds 8MB limit"))
+                        break
+                    }
+                    for i in 0..payload.len() {
+                        frag_buf.push(payload[i])
+                    }
+                    if fin {
+                        in_frag = false
+                        let ok = process_text_payload(fd, mut state, frag_buf.view_of())
+                        frag_buf.clear()
+                        push_to_bridge(state, bridge, "Browser WS connected")
+                        if !ok {
+                            break
+                        }
+                    }
+                }
+                continue(true)
+            }
+            .Error { msg } => {
+                let _ = try_send_ws_text(fd, err_json("", "ws_error", msg))
+                break
+            }
+            .NeedMore => {
+                tmp.clear()
+                let got = std.sys.Net.recv_upto(fd, mut tmp, 65536) catch {
+                    e => {
+                        if e.kind is .WouldBlock {
+                            maybe_step_overlay(mut state, ov_handle, mut ov_rt, mut last_ov_ms, bridge)
+                            std.sys.Clock.sleep(std.time.millis(10))
+                            continue(true)
+                        }
+                        break
+                    }
+                }
+                if got == 0 {
+                    break
+                }
+                let tv = tmp.view_of()
+                for i in 0..tv.len() {
+                    rx.push(tv[i])
+                }
+                if rx.len() > gazeward_desktop.protocol.WS_MAX_FRAME_BYTES + 14 {
+                    break
+                }
+                continue(true)
+            }
+        }
+    }
+}
+
+pub fn serve_loopback_shared(
+    mut state: DaemonState,
+    port: u16,
+    ov_handle: u64,
+    bridge: view std.sync.Shared<std.sync.Mutex<SharedRuntime>>,
+) needs { std.sys.Net, gw_ort_shim.InferenceEngine, gw_win32_overlay.DesktopOverlay, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let addr = std.sys.SocketAddr.localhost(port)
+    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions { reuse_addr: true, backlog: 16 })?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    std.sys.Stdio.write_out("READY ws://127.0.0.1:$port/ws ep=${state.active_ep}\n")?
+
+    let ov_rt = gazeward_desktop.overlay_ctrl.OverlayRuntime.new()
+    let last_cfg_rev: u64 = 0
+    let last_ov_ms: u64 = 0
+
+    loop (running: bool = true) {
+        if !running {
+            break
+        }
+        if sync_from_bridge(mut state, bridge, mut last_cfg_rev) {
+            break
+        }
+        let client = std.sys.Net.accept_nonblocking(listener) catch {
+            e => {
+                if e.kind is .WouldBlock {
+                    maybe_step_overlay(mut state, ov_handle, mut ov_rt, mut last_ov_ms, bridge)
+                    std.sys.Clock.sleep(std.time.millis(15))
+                    continue(true)
+                }
+                continue(true)
+            }
+        }
+        handle_client_shared(client, mut state, ov_handle, mut ov_rt, mut last_cfg_rev, mut last_ov_ms, bridge)
         std.sys.Net.close_quiet(move client)
         continue(true)
     }

@@ -150,7 +150,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             return 0
         }
 
-        let run_headless = opts.headless || (opts.allow_local_test_origin && !opts.force_ui)
+        let run_headless = opts.headless
         if run_headless {
             let rules = policy.SiteRules.new() catch {
                 std.sys.IoError { .. } => policy.SiteRules.new_seeded(policy.default_sip_key())
@@ -195,10 +195,24 @@ pub fn main() -> u8 needs { std.sys.Host } {
         }
 
         let review_items = config.list_review_items(data_dir)
+        let allow_local = opts.allow_local_test_origin
+        let shared_init = ws_server.SharedRuntime {
+            cfg: cfg.clone(),
+            cfg_rev: 0,
+            frames_inferred: 0,
+            last_infer_ms: 0.0,
+            active_streams: 0,
+            active_target: "ws://127.0.0.1:$port/ws ready",
+            active_ep: active_ep.clone(),
+            stop: false,
+        }
+        let bridge = std.sync.Shared.new_mutex(move shared_init)
+        defer std.sync.Shared.release_mutex(move bridge)
+
         let ui_state = ui_app.UiState {
             cfg,
             data_dir: data_dir.clone(),
-            active_ep,
+            active_ep: active_ep.clone(),
             model_name: "warddet_seg_small_v1",
             model_hash: "71021d08",
             daemon_online: true,
@@ -206,72 +220,137 @@ pub fn main() -> u8 needs { std.sys.Host } {
             frames_inferred: 0,
             last_infer_ms: 0.0,
             active_streams: 0,
-            active_target: "Desktop overlay ready (start --headless for WS daemon)",
+            active_target: "ws://127.0.0.1:$port/ws ready",
             diagnostics_open: opts.start_diagnostics,
             toast: "",
             review_items,
         }
         let win_w: f32 = if opts.start_diagnostics { 860.0 } else { 420.0 }
         let win_h: f32 = if opts.start_diagnostics { 660.0 } else { 440.0 }
-        ui.app.run(
-            "GazeWard",
-            win_w,
-            win_h,
-            move ui_state,
-            ui_app.draw_ui,
-            { mut s, move msg, mut cmds =>
-                let act = ui_app.apply_ui_msg(mut s, move msg)
-                match move act {
-                    .PersistConfig => {
-                        let _ok = try {
-                            config.save_atomic(s.data_dir, s.cfg)?
-                            true
-                        } catch {
-                            std.sys.IoError { .. } => {
-                                s.toast = "Failed saving config.json"
-                                false
-                            }
+        let ui_rc: u8 = 0
+        provide {
+            std.tasks.PoolTasks,
+            gw_ort_shim.LiveInferenceEngine(ort_handle),
+            gw_win32_overlay.LiveDesktopOverlay,
+        } {
+            let _joined = scope {
+                let worker = fork {
+                    let (w_cfg, w_ep) = std.sync.Shared.with_mutex(bridge) { mut rt =>
+                        (rt.cfg.clone(), rt.active_ep.clone())
+                    }
+                    let rules = policy.SiteRules.new_seeded(policy.default_sip_key())
+                    for i in 0..w_cfg.site_rules.len() {
+                        let e = w_cfg.site_rules[i]
+                        rules.set(e.domain, e.action)
+                    }
+                    let tr = tracker.StreamTracker.new_seeded(
+                        policy.default_sip_key(),
+                        w_cfg.hold_miss_frames,
+                        30_000,
+                    )
+                    let allow_origins: Vec<str> = w_cfg.allow_origins.clone()
+                    if allow_local {
+                        allow_origins.push("null")
+                        allow_origins.push("file://")
+                    }
+                    let w_state = ws_server.DaemonState {
+                        cfg: w_cfg,
+                        rules,
+                        tracker: tr,
+                        ort_handle,
+                        active_ep: w_ep,
+                        token: tok.clone(),
+                        data_dir: data_dir.clone(),
+                        frames_inferred: 0,
+                        allow_origins,
+                    }
+                    ws_server.serve_loopback_shared(mut w_state, port, ov_handle, bridge) catch {
+                        std.sys.IoError { .. } => {
+                            std.sys.Stdio.eprintln("ws worker failed to bind 127.0.0.1:$port")
                         }
                     }
-                    .FlagMissNow => {
-                        let now_ms = std.sys.Clock.now() / 1_000_000u64
-                        let rid = config.save_review_item(
-                            s.data_dir,
-                            "desktop:ui",
-                            s.active_target,
-                            s.cfg.mode,
-                            "flagged from desktop UI",
-                            [],
-                            now_ms,
-                        ) catch {
-                            std.sys.IoError { .. } => {
-                                s.toast = "Failed queuing miss"
-                                ""
-                            }
-                        }
-                        if !rid.is_empty() {
-                            s.toast = "Queued $rid"
-                            s.review_items = config.list_review_items(s.data_dir)
-                        }
-                    }
-                    .DeleteReview { id } => {
-                        if config.delete_review_item(s.data_dir, id) {
-                            s.toast = "Deleted $id"
-                        } else {
-                            s.toast = "Could not delete $id"
-                        }
-                        s.review_items = config.list_review_items(s.data_dir)
-                    }
-                    .RefreshQueue => {
-                        s.review_items = config.list_review_items(s.data_dir)
-                        s.toast = "Queue refreshed (${s.review_items.len()})"
-                    }
-                    .Quit => {
-                        cmds.quit()
-                    }
-                    .None => ()
                 }
-            },
-        )
+                ui_rc = ui.app.run(
+                    "GazeWard",
+                    win_w,
+                    win_h,
+                    move ui_state,
+                    ui_app.draw_ui,
+                    { mut s, move msg, mut cmds =>
+                        let act = ui_app.apply_ui_msg(mut s, move msg)
+                        match move act {
+                            .PersistConfig => {
+                                let _ok = try {
+                                    config.save_atomic(s.data_dir, s.cfg)?
+                                    true
+                                } catch {
+                                    std.sys.IoError { .. } => {
+                                        s.toast = "Failed saving config.json"
+                                        false
+                                    }
+                                }
+                                std.sync.Shared.with_mutex(bridge) { mut rt =>
+                                    rt.cfg = s.cfg.clone()
+                                    rt.cfg_rev += 1
+                                }
+                            }
+                            .FlagMissNow => {
+                                let now_ms = std.sys.Clock.now() / 1_000_000u64
+                                let rid = config.save_review_item(
+                                    s.data_dir,
+                                    "desktop:ui",
+                                    s.active_target,
+                                    s.cfg.mode,
+                                    "flagged from desktop UI",
+                                    [],
+                                    now_ms,
+                                ) catch {
+                                    std.sys.IoError { .. } => {
+                                        s.toast = "Failed queuing miss"
+                                        ""
+                                    }
+                                }
+                                if !rid.is_empty() {
+                                    s.toast = "Queued $rid"
+                                    s.review_items = config.list_review_items(s.data_dir)
+                                }
+                            }
+                            .DeleteReview { id } => {
+                                if config.delete_review_item(s.data_dir, id) {
+                                    s.toast = "Deleted $id"
+                                } else {
+                                    s.toast = "Could not delete $id"
+                                }
+                                s.review_items = config.list_review_items(s.data_dir)
+                            }
+                            .RefreshQueue => {
+                                s.review_items = config.list_review_items(s.data_dir)
+                                s.toast = "Queue refreshed (${s.review_items.len()})"
+                            }
+                            .SyncNow => {
+                                s.toast = "Telemetry refreshed"
+                            }
+                            .Quit => {
+                                cmds.quit()
+                            }
+                            .None => ()
+                        }
+                        std.sync.Shared.with_mutex(bridge) { mut rt =>
+                            s.frames_inferred = rt.frames_inferred
+                            s.last_infer_ms = rt.last_infer_ms
+                            s.active_streams = rt.active_streams
+                            if !rt.active_target.is_empty() {
+                                s.active_target = rt.active_target.clone()
+                            }
+                        }
+                    },
+                )
+                std.sync.Shared.with_mutex(bridge) { mut rt =>
+                    rt.stop = true
+                }
+                std.tasks.Task.join_ok(move worker)
+            }
+        }
+        ui_rc
     }
 }
